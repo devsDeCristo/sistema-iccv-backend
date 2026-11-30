@@ -8,7 +8,12 @@ import {
   Req,
   NotFoundException,
   Delete,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
+import { SessionEndReason } from '@prisma/client';
+import { PrismaService } from 'src/prisma/prisma.service';
+import { encerrarSessoes } from './sessoes';
 import { AuthService } from './auth.service';
 import { GoogleService } from './google.service';
 import {
@@ -27,6 +32,7 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly googleService: GoogleService,
+    private readonly prisma: PrismaService,
   ) {}
   @Post('login')
   @ApiBody({
@@ -62,7 +68,23 @@ export class AuthController {
       `User ${user.id} - ${user.fullName} logged in successfully`,
     );
 
-    return this.authService.login(user);
+    return this.authService.login(user, {
+      ip: req.ip,
+      userAgent: req.headers?.['user-agent'],
+    });
+  }
+
+  @ApiOperation({ summary: 'Sai: encerra só a sessão deste aparelho' })
+  @UseGuards(JwtAuthGuard)
+  @Post('logout')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async logout(@Req() req: any) {
+    await encerrarSessoes(
+      this.prisma,
+      { ids: [req.user.sid] },
+      SessionEndReason.LOGOUT,
+      req.user.userId,
+    );
   }
   @ApiOperation({ summary: 'Entra com a conta Google (ID token)' })
   @Post('google')

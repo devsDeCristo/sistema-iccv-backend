@@ -241,6 +241,10 @@ model User {
   news               News[]
   tokens             UserToken[]
   loginAttempts      LoginAttempt[]
+  /// Uma por login (aparelho/navegador) — ver `UserSession`
+  sessions           UserSession[]           @relation("UserSessions")
+  /// Sessões de outras pessoas que esta encerrou pelo painel
+  sessionsEnded      UserSession[]           @relation("SessionEnder")
   /// Contas de fora ligadas a este cadastro (hoje só o Google)
   identities         UserIdentity[]
   termsAcceptances   TermsAcceptance[]
@@ -372,6 +376,75 @@ enum LoginMethod {
   PASSWORD
   /// Botão "Entrar com Google"
   GOOGLE
+  /// Só em `UserSession`: o cadastro já devolve a pessoa logada
+  SIGNUP
+}
+
+/// Uma sessão por login: o aparelho/navegador que entrou, do login até o
+/// logout, o fim do token (24h) ou alguém encerrar. O `id` vai no JWT (`sid`)
+/// e o `JwtStrategy` recusa token de sessão encerrada — é o que permite
+/// derrubar um aparelho só, ou todos de uma pessoa, sem esperar o token
+/// vencer. Ver `docs/sessoes.md`.
+model UserSession {
+  id            String            @id @default(uuid())
+  userId        String
+  user          User              @relation("UserSessions", fields: [userId], references: [id], onDelete: Cascade)
+  method        LoginMethod
+  createdAt     DateTime          @default(now())
+  /// O mesmo `exp` do token: sem renovação, a sessão não passa disso
+  expiresAt     DateTime
+  /// Gravado no máximo uma vez por minuto por sessão (`conferirSessao`)
+  lastSeenAt    DateTime          @default(now())
+  /// De onde entrou
+  ip            String?
+  userAgent     String?
+  /// Por onde está sendo usada agora
+  lastIp        String?
+  lastUserAgent String?
+  /// A última tela do site (cabeçalho `X-Pagina`)
+  lastPath      String?
+  /// Todos os IPs e `User-Agent` que a sessão já usou (com teto). Mais de um
+  /// navegador na mesma sessão é token copiado — ver os alertas.
+  ips           String[]
+  userAgents    String[]
+  endedAt       DateTime?
+  endReason     SessionEndReason?
+  /// Quem encerrou, quando foi pelo painel
+  endedById     String?
+  endedBy       User?             @relation("SessionEnder", fields: [endedById], references: [id], onDelete: SetNull)
+  pages         SessionPageView[]
+
+  /// Atende as sessões abertas do painel e a lista de uma pessoa
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([endedAt, expiresAt])
+  @@map("user_sessions")
+}
+
+enum SessionEndReason {
+  /// A pessoa clicou em Sair
+  LOGOUT
+  /// Encerrada pelo painel de sessões
+  ADMIN
+  /// A conta foi bloqueada
+  BLOCKED
+  /// A senha foi trocada ou redefinida
+  PASSWORD_CHANGED
+}
+
+/// Uma tela aberta numa sessão do site: grava quando a página muda, e não a
+/// cada requisição. É o "por onde andou" da linha do tempo.
+model SessionPageView {
+  id        String      @id @default(uuid())
+  sessionId String
+  session   UserSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// Repetido da sessão para a linha do tempo filtrar por pessoa sem join
+  userId    String
+  path      String
+  createdAt DateTime    @default(now())
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([createdAt])
+  @@map("session_page_views")
 }
 
 /// Conta de fora que entra no sistema no lugar de CPF e senha — hoje só o

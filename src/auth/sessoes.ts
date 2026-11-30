@@ -1,0 +1,267 @@
+import { UnauthorizedException } from '@nestjs/common';
+import { LoginMethod, PrismaClient, SessionEndReason } from '@prisma/client';
+import { contaBloqueadaNaSessao } from './bloqueio';
+import { derrubarAbas } from './presenca';
+
+/**
+ * Sessões encerráveis pelo servidor. Cada login abre uma `UserSession`, e o
+ * id dela vai no JWT (`sid`). O `JwtStrategy` confere a sessão em toda
+ * requisição: encerrada, o token não vale mais, mesmo dentro das 24h.
+ *
+ * Para não custar uma consulta por requisição, o processo guarda o que já
+ * conferiu (`vivas`) e só volta ao banco uma vez por minuto por sessão — e
+ * essa ida é a mesma escrita que marca o último acesso. Encerrar neste
+ * processo vale na hora; se a API rodar com mais de uma réplica, a outra
+ * percebe em até `RECONFERIR_MS`.
+ */
+
+type Banco = Pick<PrismaClient, 'userSession'>;
+
+/** Igual ao `expiresIn` do `JwtModule`: a sessão não passa do token */
+export const DURACAO_SESSAO_MS = 24 * 60 * 60 * 1000;
+export const RECONFERIR_MS = 60 * 1000;
+const TETO_IPS = 20;
+const TETO_USER_AGENTS = 10;
+
+export type ContextoDaSessao = {
+  ip?: string | null;
+  userAgent?: string | null;
+  /** a tela do site em que a requisição nasceu (cabeçalho `X-Pagina`) */
+  pagina?: string | null;
+};
+
+type Viva = {
+  userId: string;
+  ips: Set<string>;
+  userAgents: Set<string>;
+  lastIp: string | null;
+  lastUserAgent: string | null;
+  lastPath: string | null;
+  conferidaEm: number;
+};
+
+const vivas = new Map<string, Viva>();
+/**
+ * Sessões encerradas neste processo (sid → quando). Fecha a corrida em que
+ * uma requisição lê a sessão ainda aberta no banco, o encerramento acontece
+ * logo depois, e a leitura antiga entrava na memória como válida — a sessão
+ * encerrada seguia passando por até um minuto. Guardada pelo tempo de vida do
+ * token: depois disso o JWT já não vale.
+ */
+const encerradasAqui = new Map<string, number>();
+let ultimaVarredura = 0;
+
+/** A sessão foi encerrada neste processo (o socket de presença confere) */
+export const foiEncerrada = (sid: string) => encerradasAqui.has(sid);
+
+/** o cabeçalho vem de fora: cortado para não virar texto sem teto no banco */
+const ua = (texto?: string | null) => texto?.slice(0, 255) || null;
+
+/** Só o caminho, sem query, com teto. Fora do formato, nada. */
+export function paginaValida(texto?: string | string[] | null) {
+  const valor = Array.isArray(texto) ? texto[0] : texto;
+  if (!valor || !valor.startsWith('/')) return null;
+  return valor.split(/[?#]/)[0].slice(0, 200);
+}
+
+/** Login, Google ou cadastro: abre a sessão e devolve o id que vai no token */
+export async function abrirSessao(
+  db: Banco,
+  userId: string,
+  method: LoginMethod,
+  contexto: ContextoDaSessao = {},
+) {
+  const ip = contexto.ip || null;
+  const userAgent = ua(contexto.userAgent);
+  const sessao = await db.userSession.create({
+    data: {
+      userId,
+      method,
+      expiresAt: new Date(Date.now() + DURACAO_SESSAO_MS),
+      ip,
+      userAgent,
+      lastIp: ip,
+      lastUserAgent: userAgent,
+      ips: ip ? [ip] : [],
+      userAgents: userAgent ? [userAgent] : [],
+    },
+    select: { id: true },
+  });
+  return sessao.id;
+}
+
+/** Por que a sessão caiu, no corpo do 401 — o front explica no login */
+function sessaoEncerrada(motivo: SessionEndReason | null) {
+  if (motivo === SessionEndReason.BLOCKED) return contaBloqueadaNaSessao();
+  return new UnauthorizedException({
+    message: 'Sua sessão foi encerrada. Entre novamente.',
+    code: 'SESSAO_ENCERRADA',
+    motivo,
+  });
+}
+
+async function recusar(db: Banco, sid: string) {
+  vivas.delete(sid);
+  const linha = await db.userSession.findUnique({
+    where: { id: sid },
+    select: { endReason: true },
+  });
+  return sessaoEncerrada(linha?.endReason ?? null);
+}
+
+/**
+ * Toda requisição autenticada passa aqui. Lança 401 se a sessão não vale;
+ * senão, anota por onde ela está sendo usada (IP, navegador, tela).
+ */
+export async function conferirSessao(
+  db: Banco,
+  sid: string,
+  userId: string,
+  contexto: ContextoDaSessao = {},
+  agora = Date.now(),
+) {
+  varrer(agora);
+  if (encerradasAqui.has(sid)) throw await recusar(db, sid);
+  let viva = vivas.get(sid);
+
+  if (!viva) {
+    const linha = await db.userSession.findUnique({
+      where: { id: sid },
+      select: {
+        userId: true,
+        endedAt: true,
+        endReason: true,
+        expiresAt: true,
+        ips: true,
+        userAgents: true,
+        lastIp: true,
+        lastUserAgent: true,
+        lastPath: true,
+      },
+    });
+    if (!linha || linha.userId !== userId) throw sessaoEncerrada(null);
+    if (linha.endedAt || linha.expiresAt.getTime() <= agora) {
+      throw sessaoEncerrada(linha.endReason);
+    }
+    // encerrada enquanto o banco respondia: a leitura já nasceu velha
+    if (encerradasAqui.has(sid)) throw await recusar(db, sid);
+    viva = {
+      userId: linha.userId,
+      ips: new Set(linha.ips),
+      userAgents: new Set(linha.userAgents),
+      lastIp: linha.lastIp,
+      lastUserAgent: linha.lastUserAgent,
+      lastPath: linha.lastPath,
+      // acabou de ler: a escrita abaixo só acontece se algo mudou
+      conferidaEm: agora,
+    };
+    vivas.set(sid, viva);
+  }
+
+  if (viva.userId !== userId) throw sessaoEncerrada(null);
+
+  const ip = contexto.ip || null;
+  const userAgent = ua(contexto.userAgent);
+  const data: Record<string, unknown> = {};
+
+  if (ip && !viva.ips.has(ip) && viva.ips.size < TETO_IPS) {
+    viva.ips.add(ip);
+    data.ips = { push: ip };
+  }
+  if (
+    userAgent &&
+    !viva.userAgents.has(userAgent) &&
+    viva.userAgents.size < TETO_USER_AGENTS
+  ) {
+    viva.userAgents.add(userAgent);
+    data.userAgents = { push: userAgent };
+  }
+  if (ip !== viva.lastIp || userAgent !== viva.lastUserAgent) {
+    viva.lastIp = ip;
+    viva.lastUserAgent = userAgent;
+    data.lastIp = ip;
+    data.lastUserAgent = userAgent;
+  }
+
+  if (Object.keys(data).length || agora - viva.conferidaEm >= RECONFERIR_MS) {
+    // a escrita é também a conferência: encerrada em outro processo, não casa
+    const { count } = await db.userSession.updateMany({
+      where: { id: sid, endedAt: null, expiresAt: { gt: new Date(agora) } },
+      data: { ...data, lastSeenAt: new Date(agora) },
+    });
+    if (!count) throw await recusar(db, sid);
+    viva.conferidaEm = agora;
+  }
+
+  const pagina = paginaValida(contexto.pagina);
+  if (pagina && pagina !== viva.lastPath) {
+    viva.lastPath = pagina;
+    // não segura a resposta: perder uma tela não vale atrasar a requisição
+    db.userSession
+      .update({
+        where: { id: sid },
+        data: { lastPath: pagina, pages: { create: { userId, path: pagina } } },
+      })
+      .catch(() => undefined);
+  }
+}
+
+/**
+ * Encerra sessões abertas. `exceto` mantém a de quem pediu (troca de senha
+ * pelo perfil: os outros aparelhos caem, este continua).
+ */
+export async function encerrarSessoes(
+  db: Banco,
+  filtro: { ids?: string[]; userId?: string; exceto?: string },
+  motivo: SessionEndReason,
+  quemEncerrou?: string | null,
+) {
+  if (!filtro.ids?.length && !filtro.userId) return 0;
+  const where = {
+    endedAt: null,
+    ...(filtro.ids ? { id: { in: filtro.ids } } : {}),
+    ...(filtro.userId ? { userId: filtro.userId } : {}),
+  };
+  const alvo = await db.userSession.findMany({
+    where,
+    select: { id: true },
+  });
+  const ids = alvo.map((s) => s.id).filter((id) => id !== filtro.exceto);
+  if (!ids.length) return 0;
+
+  const { count } = await db.userSession.updateMany({
+    where: { id: { in: ids }, endedAt: null },
+    data: {
+      endedAt: new Date(),
+      endReason: motivo,
+      endedById: quemEncerrou ?? null,
+    },
+  });
+  const quando = Date.now();
+  ids.forEach((id) => {
+    vivas.delete(id);
+    encerradasAqui.set(id, quando);
+  });
+  // as abas abertas dessas sessões caem agora, sem esperar a próxima ação
+  derrubarAbas(ids);
+  return count;
+}
+
+/** Sessão que ninguém usa há 10 min sai da memória; volta pelo banco */
+function varrer(agora: number) {
+  if (agora - ultimaVarredura < RECONFERIR_MS) return;
+  ultimaVarredura = agora;
+  for (const [sid, viva] of vivas) {
+    if (agora - viva.conferidaEm > 10 * RECONFERIR_MS) vivas.delete(sid);
+  }
+  for (const [sid, quando] of encerradasAqui) {
+    if (agora - quando > DURACAO_SESSAO_MS) encerradasAqui.delete(sid);
+  }
+}
+
+/** Só para os testes: zera a memória entre um caso e outro */
+export function esquecerSessoes() {
+  vivas.clear();
+  encerradasAqui.clear();
+  ultimaVarredura = 0;
+}

@@ -8,7 +8,8 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { ChurchStatus } from '@prisma/client';
+import { ChurchStatus, LoginMethod, SessionEndReason } from '@prisma/client';
+import { abrirSessao, encerrarSessoes } from 'src/auth/sessoes';
 import { PrismaService } from '../prisma';
 import { UserDTO } from './dto/user.dto';
 import {
@@ -142,7 +143,14 @@ export class UserService {
 
       // o nome, como no login: com o CPF aqui, ele saía em todo log de
       // requisição (o rótulo do log é o `username` do token)
-      const payload = { username: user.fullName, sub: user.id };
+      // o cadastro já devolve a pessoa logada: é um login, com sessão própria
+      const sid = await abrirSessao(
+        this.prisma,
+        user.id,
+        LoginMethod.SIGNUP,
+        contexto,
+      );
+      const payload = { username: user.fullName, sub: user.id, sid };
       // o hash não sai daqui: a tela guarda este objeto no navegador, e com o
       // hash em mãos dá para tentar adivinhar a senha fora do sistema
       const { password: _hash, ...semSenha } = user;
@@ -1032,8 +1040,8 @@ export class UserService {
   }
 
   /**
-   * Bloqueia a conta: ela não entra mais no sistema, e as sessões abertas caem
-   * na próxima requisição (`JwtStrategy`). Bloquear de novo só troca o motivo.
+   * Bloqueia a conta: ela não entra mais no sistema, e as sessões abertas são
+   * encerradas — caem na próxima requisição (`JwtStrategy`). Bloquear de novo só troca o motivo.
    * A recusa não diz por quê — o motivo contaria o perfil da pessoa.
    */
   async bloquear(alvoId: string, reason: string, requesterId: string) {
@@ -1044,6 +1052,14 @@ export class UserService {
       create: { userId: alvoId, reason, blockedById: requesterId },
       update: { reason, blockedById: requesterId, blockedAt: new Date() },
     });
+
+    // os aparelhos abertos caem na próxima requisição, em qualquer rota
+    await encerrarSessoes(
+      this.prisma,
+      { userId: alvoId },
+      SessionEndReason.BLOCKED,
+      requesterId,
+    );
 
     return { message: 'Conta bloqueada' };
   }

@@ -1,0 +1,207 @@
+# Sessões e controle de acesso
+
+Cada login abre uma sessão: o aparelho/navegador que entrou, do login até o
+logout, o fim do token (24h) ou alguém encerrar. Com isso a API sabe quem está
+usando o sistema agora, de onde e com que aparelho, e consegue derrubar um
+aparelho só (ou todos de uma pessoa) sem esperar o token vencer.
+
+O desenho veio do monitor de sessões do sistema MW (sessão por aparelho,
+encerrar uma ou todas, alertas, linha do tempo), juntado com o que o ICCV já
+tinha: registro de tentativas de login, leitura do aparelho
+(`src/logs/dispositivo.ts`), freio de senha errada e bloqueio de conta. Aqui
+tudo mora no Postgres, sem Redis.
+
+Tela: `ic-front`, `docs/controle-de-acesso.md`.
+
+## A sessão (`UserSession`, tabela `user_sessions`)
+
+| Campo | O que guarda |
+| --- | --- |
+| `id` | vai no JWT como `sid` |
+| `method` | `PASSWORD`, `GOOGLE` ou `SIGNUP` (o cadastro já devolve a pessoa logada) |
+| `createdAt`, `expiresAt` | o login e o fim do token (24h, sem renovação) |
+| `lastSeenAt` | último uso, gravado no máximo uma vez por minuto |
+| `ip`, `userAgent` | de onde entrou |
+| `lastIp`, `lastUserAgent` | por onde está sendo usada agora |
+| `lastPath` | a última tela do site |
+| `ips`, `userAgents` | tudo que a sessão já usou (até 20 IPs e 10 `User-Agent`) |
+| `endedAt`, `endReason`, `endedById` | quando acabou, por quê (`LOGOUT`, `ADMIN`, `BLOCKED`, `PASSWORD_CHANGED`) e quem encerrou pelo painel |
+
+As telas abertas ficam em `SessionPageView` (`session_page_views`), uma linha
+quando a página muda, não uma por requisição.
+
+As duas tabelas ficam fora da auditoria automática (`PrismaService`): o último
+acesso é regravado a cada minuto de uso e cada tela é uma linha. Quem encerrou
+o quê fica na própria sessão.
+
+## Abrir (`abrirSessao`, `src/auth/sessoes.ts`)
+
+`AuthService.login` (CPF e senha, e o Google pelo `GoogleService`) e o cadastro
+(`UserService.create`) criam a sessão e põem o `sid` no payload do JWT, junto
+de `sub`, `username` e `role`.
+
+## Conferir em toda requisição (`conferirSessao`)
+
+O `JwtStrategy` (`passReqToCallback`) chama `conferirSessao` depois de validar
+a assinatura. Token sem `sid` (emitido antes deste módulo) é recusado: a
+pessoa entra de novo uma vez.
+
+- **Custo:** o processo guarda em memória as sessões que já conferiu. A
+  primeira requisição de uma sessão lê o banco; as seguintes, dentro do minuto,
+  não. A cada minuto de uso há uma escrita (`updateMany` com `endedAt: null`),
+  que é ao mesmo tempo o "último acesso" e a reconferência: se a sessão foi
+  encerrada em outro processo, a escrita não casa e a requisição cai.
+- **IP ou navegador novo** grava na hora, sem esperar o minuto: é o que os
+  alertas leem.
+- **Tela** (`X-Pagina`): o site manda o caminho da tela em todo pedido (os
+  loaders mandam a de destino). Mudou, grava a tela sem segurar a resposta. Só
+  o caminho, sem query, até 200 caracteres (`paginaValida`). O app não manda.
+- **Encerrada:** `401` com `{ code: 'SESSAO_ENCERRADA', motivo }`. Se o motivo
+  é bloqueio, o corpo é o do bloqueio (`CONTA_BLOQUEADA`), para o login dizer
+  o motivo certo.
+- **Encerrar vale na hora** neste processo: a memória da sessão é apagada e
+  o `sid` entra em `encerradasAqui` (guardado 24h, o tempo de vida do token).
+  Sem essa lista, uma requisição que leu a sessão aberta no banco um instante
+  antes do encerramento gravava na memória a leitura velha, e a sessão
+  encerrada seguia passando por até um minuto. A aba que conecta no meio do
+  encerramento também é derrubada (`foiEncerrada`, depois de entrar na sala). Com
+  mais de uma réplica da API, a outra percebe em até 1 minuto
+  (`RECONFERIR_MS`).
+- A sala do check-in (`CheckinGateway.handleConnection`) confere a sessão do
+  mesmo jeito: token de sessão encerrada não abre o socket.
+
+## Presença em tempo real (`src/auth/presenca.ts`, `presenca.gateway.ts`)
+
+Como no monitor do MW: cada aba logada do site abre um socket no namespace
+`/presenca` com o token. Online no site é ter aba aberta agora; fechou a aba,
+o socket cai e a pessoa sai do online na hora. O app não abre socket: lá
+online é ter feito requisição nos últimos 2 minutos.
+
+- **Conexão:** o token passa por `conferirSessao` (sessão encerrada não
+  conecta e recebe `sessao:recusada`). A aba entra na sala `sessao:<sid>` e
+  guarda na memória do socket IP, `User-Agent`, quando abriu, a tela e desde
+  quando está nela. As mensagens esperam a conferência terminar.
+- **`pagina`:** a aba avisa cada troca de tela.
+- **Fim do token:** o socket cai sozinho quando o token vence (24h), em vez de
+  seguir conectado com a sessão já vencida.
+- **`monitor:entrar`:** a tela do painel entra na sala do monitor (só o dev,
+  lido do banco) e recebe `sessoes:mudou` a cada aba que abre, fecha ou troca
+  de tela, e a cada sessão encerrada. O aviso não leva dados: a tela busca de
+  novo pela rota REST.
+- **Encerrar** desconecta na hora as abas das sessões encerradas
+  (`derrubarAbas`); o front então confere a sessão pela API e cai no login.
+- **Painel:** `GET /sessions` lê as abas abertas (`fetchSockets`, memória do
+  processo) e devolve `abas` (tela, desde quando, aberta desde, IP) em cada
+  sessão. Aba aberta de uma rede que a sessão nunca usou nas requisições gera
+  o alerta `aba_outra_rede` (médio).
+
+### Para não pesar
+
+- Abrir, fechar e trocar de tela é só memória do socket: nada vai ao banco
+  (a conexão confere a sessão pelo cache de `conferirSessao`).
+- Os avisos ao monitor são juntados em no máximo um a cada 2 s; sem ninguém no
+  monitor, não vão a lugar nenhum.
+- O painel é calculado no máximo uma vez a cada 2 s e dividido entre todas as
+  telas abertas (só "esta é a sua sessão" muda por pedido); os alertas de
+  login, que varrem 24h de tentativas, ficam 30 s em cache. Encerrar limpa o
+  cache.
+- Com mais de uma réplica da API, a presença precisaria de um adapter
+  compartilhado (Redis) para o socket.io; hoje a API roda numa só.
+
+## Encerrar (`encerrarSessoes`)
+
+| Quando | O que cai | Motivo |
+| --- | --- | --- |
+| `POST /auth/logout` (Sair no site e no app) | só a sessão deste aparelho | `LOGOUT` |
+| Painel de sessões | as escolhidas, ou todas de uma pessoa | `ADMIN` |
+| Bloqueio de conta (`PUT /users/:id/block`) | todas da pessoa | `BLOCKED` |
+| Redefinição de senha (Esqueci a senha) | todas da pessoa | `PASSWORD_CHANGED` |
+| Troca de senha pelo perfil | todas, menos a de quem trocou | `PASSWORD_CHANGED` |
+
+Encerrar não bloqueia: a pessoa entra de novo com a senha. Para impedir, é o
+bloqueio de conta (`docs/autenticacao.md`).
+
+## Painel (`src/logs/sessoes.controller.ts`, `sessoes.service.ts`)
+
+Só o dev (`@Roles(Role.DEV)` na classe), como o registro de tentativas de
+login: IP, aparelho e por onde cada pessoa andou são investigação de
+segurança.
+
+| Método | Rota | O que faz |
+| --- | --- | --- |
+| `GET` | `/sessions` | sessões abertas agrupadas por pessoa, com as abas abertas, resumo e alertas |
+| `POST` | `/sessions/end` | `{ ids: [] }` (1 a 200): encerra essas sessões. A de quem pede nunca entra (`400`: use Sair) |
+| `DELETE` | `/sessions/users/:userId` | encerra todas da pessoa; para quem pede, as outras dele |
+| `GET` | `/sessions/users/:userId/timeline` | linha do tempo (`de`, `ate` ISO; `tipos=acessos,paginas,acoes`) |
+
+### `GET /sessions`
+
+- **Sessões abertas:** `endedAt` nulo e `expiresAt` no futuro, até 5000 (teto
+  marcado com `ponytail`). Cada uma traz o aparelho lido do `User-Agent`
+  (`descreverDispositivo`), os navegadores que já usou, se está online (aba
+  aberta agora; no app, requisição nos últimos 2 min), as abas e se é a
+  sessão de quem vê (`minha`).
+- **Por pessoa:** nome, foto, perfil, se a conta está bloqueada, online, último
+  acesso, as sessões e os alertas dela.
+- **Resumo:** pessoas online, sessões abertas, pessoas com sessão e alertas por
+  nível.
+
+### Alertas (`src/logs/alertas-de-sessao.ts`)
+
+Regras puras, testadas em `alertas-de-sessao.spec.ts`. Os níveis foram
+ajustados para quem usa o sistema aqui: muita gente no celular, trocando de
+Wi-Fi para 4G no meio da sessão.
+
+| Alerta | Nível | Regra |
+| --- | --- | --- |
+| `navegador_mudou` | alto | a mesma sessão usada por navegadores/sistemas diferentes (versão não conta): token copiado |
+| `ip_novo` | médio | o login veio de uma rede que a pessoa nunca usou em 90 dias (só para quem já tinha login antes) |
+| `uso_simultaneo` | médio | duas sessões da pessoa em uso nos últimos 15 min, de redes diferentes |
+| `aba_outra_rede` | médio | aba aberta (socket) de uma rede que a sessão nunca usou nas requisições |
+| `ip_mudou` | baixo | a sessão usou mais de uma rede |
+| `senha_errada` | médio (3+) / alto (10+) | senhas erradas da pessoa em 24h |
+| `ip_varias_contas` | médio (3+) / alto (10+) | um IP errou a senha de várias contas em 24h |
+| `varredura_cpf` | alto | um IP tentou `CPFS_INEXISTENTES_PARA_CAPTCHA`+ documentos sem cadastro em 24h |
+| `login_travado` | médio | documentos com `FALHAS_PARA_BLOQUEIO`+ erros nos últimos 15 min |
+| `bloqueada_tentou` | médio | conta bloqueada entrou com a senha certa em 24h |
+| `captcha_desligado` | alto | produção sem `TURNSTILE_SECRET_KEY` |
+
+Rede, para comparar IPs: IPv4 inteiro (sem `::ffff:`) e IPv6 pelo /64
+(`redeDoIp`) — o IPv6 troca o final sozinho na mesma conexão.
+
+Do monitor do MW ficaram de fora o "sessão longa" (aqui a sessão não passa de
+24h) e o "fora do navegador" (o app manda o `User-Agent` do sistema, e todo
+uso pelo app viraria alerta).
+
+### Linha do tempo
+
+Junta, num período (padrão 24h, máximo 31 dias):
+
+- **acessos:** tentativas de login da pessoa (`LoginAttempt`) e o fim de cada
+  sessão (saiu, encerrada pelo painel e por quem, bloqueio, troca de senha);
+- **paginas:** as telas abertas (`SessionPageView`);
+- **acoes:** o que ela mudou (`Log` com ela como autora), uma linha por
+  requisição, com o nome da operação (`operationLabel`).
+
+Cada fonte traz até 200 eventos. Se alguma bateu no limite, o que é mais
+antigo que o último evento dela fica para a próxima página (`juntarFontes`) e
+a resposta traz `cursor`; a próxima página pede `ate = cursor` e o front
+descarta os repetidos pelo `id`.
+
+Requisições de leitura e erros não entram: o ICCV não grava requisições no
+banco (só no log do processo).
+
+## Retenção
+
+`CronService.purgeOldSessions`, todo dia às 4h: sessões que acabaram (ou
+venceram) há mais de 90 dias saem, com as telas delas; telas com mais de 90
+dias saem também.
+
+## Testes
+
+- `src/auth/sessoes.spec.ts`: memória e reconferência por minuto, IP novo
+  gravado na hora, token com `sid` de outra pessoa, encerrar neste processo e
+  em outro, troca de senha mantendo a sessão de quem trocou, `paginaValida`.
+- `src/auth/jwt.strategy/jwt.strategy.spec.ts`: token sem `sid` não vale.
+- `src/logs/alertas-de-sessao.spec.ts`: cada regra de alerta e `juntarFontes`.
+- `src/logs/logs-acesso.spec.ts`: o painel é só do dev.

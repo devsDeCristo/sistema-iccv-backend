@@ -379,6 +379,31 @@ export class CronService {
   }
 
   /**
+   * O registro de sessões guarda 90 dias: sessões que acabaram (encerradas ou
+   * vencidas) há mais que isso saem, e as telas abertas nelas saem junto
+   * (cascade). As telas de sessões ainda guardadas também param em 90 dias.
+   */
+  @Cron(CronExpression.EVERY_DAY_AT_4AM)
+  purgeOldSessions() {
+    return runAsJob('purgeOldSessions', async () => {
+      const limite = new Date(Date.now() - 90 * 86_400_000);
+      const telas = await this.prisma.sessionPageView.deleteMany({
+        where: { createdAt: { lt: limite } },
+      });
+      const sessoes = await this.prisma.userSession.deleteMany({
+        where: {
+          OR: [{ endedAt: { lt: limite } }, { expiresAt: { lt: limite } }],
+        },
+      });
+      if (telas.count > 0 || sessoes.count > 0) {
+        this.logger.log(
+          `🧹 ${sessoes.count} sessão(ões) e ${telas.count} tela(s) com mais de 90 dias removida(s)`,
+        );
+      }
+    });
+  }
+
+  /**
    * O sininho não guarda tudo para sempre: some a notificação lida há mais de
    * 90 dias e a não lida com mais de 180. A `Notification` fica mais tempo,
    * porque é ela que impede a mesma origem de avisar de novo (o evento

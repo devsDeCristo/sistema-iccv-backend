@@ -115,7 +115,11 @@ export class GoogleService {
 
     // o mesmo formato do login por senha: sem o hash e com o perfil efetivo
     const { password: _hash, block: _bloqueio, ...semSenha } = user;
-    return this.authService.login({ ...semSenha, role: perfilEfetivo(user) });
+    return this.authService.login(
+      { ...semSenha, role: perfilEfetivo(user) },
+      contexto,
+      LoginMethod.GOOGLE,
+    );
   }
 
   /**

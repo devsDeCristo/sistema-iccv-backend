@@ -12,8 +12,15 @@ e `docs/perfil.md` (troca de senha).
 - **Erros:** `404` documento não cadastrado, `401` senha errada.
 - **Pelo Google:** ver "Login com Google" abaixo.
 - **Token:** válido por 24h (`JwtModule`, `JWT_SECRET`). O payload traz `sub`
-  (id), `username` (nome) e `role`, mas `role` é só uma pista: nenhuma
-  autorização é decidida a partir dele — todo guard relê o banco.
+  (id), `username` (nome), `role` e `sid` (a sessão, ver abaixo), mas `role` é
+  só uma pista: nenhuma autorização é decidida a partir dele — todo guard relê
+  o banco.
+- **Sessão:** todo login (senha, Google e cadastro) abre uma `UserSession`, e
+  o `JwtStrategy` confere em toda requisição se ela continua aberta. Token sem
+  `sid`, ou de sessão encerrada, responde `401` com `code: 'SESSAO_ENCERRADA'`.
+  Detalhes, painel e alertas em [sessoes.md](sessoes.md).
+- **Sair:** `POST /auth/logout` (autenticado, `204`) encerra só a sessão deste
+  aparelho.
 
 Arquivos: `src/auth/auth.controller.ts`, `src/auth/auth.service.ts`,
 `src/auth/jwt.strategy/jwt.strategy.ts`, `src/auth/auth.module.ts`.
@@ -169,7 +176,10 @@ desbloquear. A conta bloqueada não entra e as sessões abertas dela caem.
   `{ message: "Sua conta está bloqueada. Fale com a organização.", code:
   "CONTA_BLOQUEADA" }` e a tentativa gravada como falha `BLOCKED` em
   `LoginAttempt` (não conta para o bloqueio temporário por senha errada).
-- **Sessão aberta:** nenhuma consulta só para isso. O bloqueio vem junto
+- **Sessão aberta:** bloquear encerra todas as sessões da pessoa
+  (`endReason: BLOCKED`), e a próxima requisição dela, em qualquer rota, cai
+  com `401` e o corpo do bloqueio (`CONTA_BLOQUEADA`) — ver
+  [sessoes.md](sessoes.md). Além disso, o bloqueio vem junto
   (`block: { select: { userId: true } }`) nas buscas que já leem quem pede, e
   derruba a sessão com `401` e o mesmo corpo:
   - `RolesGuard` — toda rota com `@Roles` (o painel): cai na hora;
@@ -179,10 +189,8 @@ desbloquear. A conta bloqueada não entra e as sessões abertas dela caem.
   - a inscrição feita pela própria pessoa (`_registerUserInEventTx`) — o
     admin inscrevendo alguém pelo painel não é barrado;
   - a entrada na sala do check-in (`checkin:join`).
-  Rota que só confere o token e não lê a pessoa (ex.: `/users/me`, Minhas
-  Inscrições) ainda responde até a próxima troca de tela. O token não é
-  conferido no banco a cada requisição, de propósito: seria uma consulta a
-  mais em todas elas.
+  Até 30/11/2026, rota que só conferia o token (ex.: `/users/me`) ainda
+  respondia até a próxima troca de tela; com as sessões, isso acabou.
 - **O que não muda:** inscrições, pagamentos e vínculos da pessoa ficam como
   estão. Esqueci a senha continua funcionando, mas não dá sessão.
 - **Listagem:** `GET /users` traz `block` (`reason`, `blockedAt`,
@@ -223,6 +231,8 @@ front chama `POST /auth/password/forgot` → `verify-code` → `reset`.
   sessão morta e reinicia o fluxo pelo CPF.
 - **Aviso por e-mail:** ao concluir a troca, um e-mail avisa que a senha
   mudou — é como o dono percebe se não foi ele quem trocou.
+- **Sessões:** todas as sessões abertas da pessoa são encerradas
+  (`PASSWORD_CHANGED`): quem redefine pode estar tirando alguém da conta.
 - **Senha:** 8 a 72 caracteres (limite do bcrypt), sem exigência de
   maiúscula/símbolo (segue NIST SP 800-63B).
 
@@ -245,6 +255,8 @@ Arquivos: `src/auth/password-reset/password-reset.controller.ts`,
 - Mesma trava usada em `UserService.updateMe` ao trocar o e-mail (exige a
   senha atual).
 - A nova senha precisa ser diferente da atual, senão `400`.
+- Os outros aparelhos saem: todas as sessões da pessoa são encerradas
+  (`PASSWORD_CHANGED`), menos a que fez a troca.
 - Troca de senha apaga qualquer código de redefinição pendente na mesma
   transação (evita duas portas abertas ao mesmo tempo).
 
@@ -328,6 +340,8 @@ igreja). A mesma pessoa pode ser admin de uma igreja e tesouraria de outra.
 | `GET /auth/admin/validate` | `ADMIN_AREA_ROLES` |
 | `GET /logs`, `/logs/operations`, `/logs/:id` | dev e super admin |
 | `GET /logs/login-attempts` | só `DEV` |
+| `POST /auth/logout` | qualquer autenticado |
+| `GET /sessions`, `POST /sessions/end`, `DELETE /sessions/users/:userId`, `GET /sessions/users/:userId/timeline` | só `DEV` |
 | Rotas sob `/events/:idEvent/...` de painel | perfil de igreja exigido, na igreja daquele evento |
 | Rotas sob `/churches/:churchId/...` de painel | perfil de igreja exigido, naquela igreja |
 

@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { BCRYPT_ROUNDS, conferirSenhaAtual } from '../senha';
+import { encerrarSessoes } from '../sessoes';
+import { SessionEndReason } from '@prisma/client';
 import { createHash, randomBytes, randomInt } from 'crypto';
 import { PrismaService } from 'src/prisma';
 import { MailService } from 'src/mail/mail.service';
@@ -230,6 +232,13 @@ export class PasswordResetService {
       });
     });
 
+    // quem redefiniu pode ser o dono tirando alguém da conta: todo aparelho cai
+    await encerrarSessoes(
+      this.prisma,
+      { userId: token.userId },
+      SessionEndReason.PASSWORD_CHANGED,
+    );
+
     // Aviso de senha alterada: se não foi o dono quem trocou, é por este e-mail
     // que ele descobre.
     await this.sendChangedEmail(token.user.email, token.user.fullName);
@@ -246,7 +255,12 @@ export class PasswordResetService {
    * navegador esquecido aberto. A redefinição por código continua sendo o
    * caminho de quem não lembra a atual.
    */
-  async changePassword(userId: string, atual: string, nova: string) {
+  async changePassword(
+    userId: string,
+    atual: string,
+    nova: string,
+    sessaoAtual?: string,
+  ) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { password: true, email: true, fullName: true },
@@ -277,6 +291,13 @@ export class PasswordResetService {
         where: { userId, type: TOKEN_TYPE_PASSWORD_RESET },
       });
     });
+
+    // os outros aparelhos caem; este, que acabou de provar a senha, continua
+    await encerrarSessoes(
+      this.prisma,
+      { userId, exceto: sessaoAtual },
+      SessionEndReason.PASSWORD_CHANGED,
+    );
 
     // se não foi o dono quem trocou, é por este e-mail que ele descobre
     await this.sendChangedEmail(user.email, user.fullName);

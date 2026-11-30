@@ -5,6 +5,7 @@ import { PassportModule } from '@nestjs/passport';
 import { UserModule } from 'src/user/user.module';
 import { JwtStrategy } from './jwt.strategy/jwt.strategy';
 import { GoogleService } from './google.service';
+import { PresencaGateway } from './presenca.gateway';
 import { MailModule } from 'src/mail/mail.module';
 
 @Module({
@@ -17,7 +18,7 @@ import { MailModule } from 'src/mail/mail.module';
       signOptions: { expiresIn: '24h' },
     }),
   ],
-  providers: [AuthService, GoogleService, JwtStrategy],
+  providers: [AuthService, GoogleService, JwtStrategy, PresencaGateway],
   exports: [AuthService, GoogleService],
 })
 export class AuthModule {}

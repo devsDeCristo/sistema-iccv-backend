@@ -66,6 +66,7 @@ export class PasswordResetController {
       req.user.userId,
       dto.currentPassword,
       dto.password,
+      req.user.sid,
     );
   }
 }

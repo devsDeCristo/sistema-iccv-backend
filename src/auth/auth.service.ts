@@ -25,6 +25,7 @@ import {
 } from './protecao-de-login';
 import { modulosDa } from 'src/planos/modulos';
 import { contaBloqueadaNaSessao, contaBloqueadaNoLogin } from './bloqueio';
+import { abrirSessao } from './sessoes';
 
 /** De onde veio a tentativa. O controller extrai da requisição. */
 export type ContextoDeLogin = {
@@ -336,11 +337,21 @@ export class AuthService {
     }
   }
 
-  async login(user: any) {
+  /**
+   * Emite o token, sempre de uma sessão nova (`UserSession`): o `sid` é o que
+   * permite encerrar este aparelho sem esperar as 24h do token.
+   */
+  async login(
+    user: any,
+    contexto?: ContextoDeLogin,
+    method: LoginMethod = LoginMethod.PASSWORD,
+  ) {
+    const sid = await abrirSessao(this.prisma, user.id, method, contexto);
     const payload = {
       sub: user.id,
       username: user.fullName,
       role: user.role,
+      sid,
     };
     return {
       access_token: this.jwtService.sign(payload),

@@ -334,6 +334,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
       // `PaymentLog` sai porque é log também: auditar a trilha do dinheiro
       // geraria uma linha genérica por linha financeira, em dobro.
       //
+      // `UserSession` e `SessionPageView` são o registro de sessões: o último
+      // acesso é regravado a cada minuto de uso e cada tela aberta é uma
+      // linha. Quem encerrou o quê fica na própria sessão (`endedById`).
+      //
       // As notificações saem pelo mesmo motivo: uma notícia gera uma linha
       // por membro, e ler é um clique no sininho — nada que alguém mudou.
       if (
@@ -341,6 +345,8 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
         params.model === 'PaymentLog' ||
         params.model === 'WhatsappAuth' ||
         params.model === 'LoginAttempt' ||
+        params.model === 'UserSession' ||
+        params.model === 'SessionPageView' ||
         params.model === 'Notification' ||
         params.model === 'NotificationRecipient'
       ) {

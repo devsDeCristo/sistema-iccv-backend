@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma';
+import { conferirSessao } from 'src/auth/sessoes';
 import { Role } from 'src/auth/roles';
 import { SELECT_TENANT, isSuperAdmin, tenantChurchIds } from 'src/auth/tenant';
 import {
@@ -44,7 +45,7 @@ export class CheckinGateway implements OnGatewayConnection {
    * Só aceita conexões com um JWT válido. Sem isso, qualquer um na rede do
    * evento conseguiria abrir um socket e mapear a atividade da recepção.
    */
-  handleConnection(client: Socket) {
+  async handleConnection(client: Socket) {
     const token =
       client.handshake.auth?.token ||
       client.handshake.headers?.authorization?.replace('Bearer ', '');
@@ -60,6 +61,18 @@ export class CheckinGateway implements OnGatewayConnection {
       const secret = process.env.JWT_SECRET;
       if (!secret) throw new Error('JWT_SECRET ausente');
       const payload = this.jwtService.verify(token, { secret });
+      // sessão encerrada (logout, painel, bloqueio) não abre a sala, mesmo
+      // com o token ainda dentro das 24h
+      if (!payload?.sid) throw new Error('token sem sessão');
+      await conferirSessao(this.prisma, payload.sid, payload.sub, {
+        // o mesmo IP que o Express lê com `trust proxy` 1: o último da lista
+        ip:
+          String(client.handshake.headers?.['x-forwarded-for'] ?? '')
+            .split(',')
+            .pop()
+            ?.trim() || client.handshake.address,
+        userAgent: client.handshake.headers?.['user-agent'],
+      });
 
       // guardado para o `join`: é por ele que se confere de quem é a sala.
       // O perfil não vem daqui — o token dura 24h e o vínculo pode ter mudado.

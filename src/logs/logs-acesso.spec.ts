@@ -26,3 +26,12 @@ describe('LogsController — quem acessa', () => {
     expect(perfis('loginAttempts')).toEqual([Role.DEV]);
   });
 });
+
+describe('SessoesController — quem acessa', () => {
+  it('só o dev', () => {
+    const { SessoesController } = require('./sessoes.controller');
+    expect(
+      new Reflector().get<Role[]>(ROLES_KEY, SessoesController),
+    ).toEqual([Role.DEV]);
+  });
+});

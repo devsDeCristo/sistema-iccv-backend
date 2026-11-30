@@ -8,6 +8,7 @@ valem nele, as rotas e onde está no código. Serve de contexto para quem
 | --- | --- | --- |
 | **Acesso** | | |
 | Autenticação e permissões | `src/auth`, `src/decorators` | [autenticacao.md](autenticacao.md) |
+| Sessões e controle de acesso | `src/auth/sessoes.ts`, `src/logs/sessoes.*` | [sessoes.md](sessoes.md) |
 | Usuários | `src/user` | [usuarios.md](usuarios.md) |
 | Igrejas | `src/church` | [igrejas.md](igrejas.md) |
 | Planos (módulos por igreja) | `src/planos` | [planos.md](planos.md) |

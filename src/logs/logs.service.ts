@@ -384,6 +384,7 @@ export class LogsService {
       id: row.id,
       createdAt: row.createdAt,
       // sem autor são as rotas públicas (inscrição, redefinição de senha)
+      actorId: row.userId ?? null,
       actorName: author?.name ?? 'Sistema',
       actorPhotoUrl: author?.photoUrl ?? null,
       /** quem recebeu a ação; vazio quando o registro não é sobre pessoas */

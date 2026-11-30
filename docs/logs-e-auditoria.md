@@ -43,6 +43,7 @@ intercepta `create`, `update`, `delete`, `createMany`, `updateMany`,
 | `PaymentLog` | é log também — auditar geraria linha genérica em dobro para a mesma escrita financeira |
 | `WhatsappAuth` | são as chaves do Signal, reescritas a cada mensagem trocada; encheria a tabela e copiaria material criptográfico |
 | `LoginAttempt` | é um registro por tentativa de entrada; auditar geraria uma linha de log por login, e o log de auditoria existe para contar o que as pessoas mudam, não quantas vezes entram |
+| `UserSession`, `SessionPageView` | o registro de sessões: o último acesso é regravado a cada minuto de uso e cada tela aberta é uma linha. Quem encerrou o quê fica na própria sessão (`endedById`) — ver `docs/sessoes.md` |
 | `Notification`, `NotificationRecipient` | uma notícia gera uma linha por membro, e ler é um clique no sininho — nada que alguém mudou |
 
 ### Campos ocultados dentro do que é auditado (`REDACTED_FIELDS`)
@@ -151,6 +152,7 @@ paginação do log de atividades, com resumo de sucesso/falha.
 | --- | --- | --- |
 | Atividades gerais | `GET /logs`, `/logs/:id`, `/logs/operations` | dev e super admin |
 | Tentativas de login | `GET /logs/login-attempts` | `Role.DEV` |
+| Sessões, alertas e linha do tempo | `GET /sessions`, `/sessions/users/:userId/timeline` | `Role.DEV` (ver `docs/sessoes.md`) |
 | Dinheiro do evento | `GET /events/:idEvent/payments/logs` | `ADMIN_AREA_ROLES`, restrito à própria igreja |
 
 Tela correspondente: `ic-front/docs/logs-e-logins.md` (atividades e login) e
