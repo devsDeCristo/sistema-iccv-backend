@@ -72,7 +72,9 @@ describe('UserService — troca de e-mail/CPF entre igrejas', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('quem administra todas as igrejas da pessoa troca, e o e-mail antigo é avisado', async () => {
+  it('nem quem administra todas as igrejas da pessoa troca (desde 30/11/2026)', async () => {
+    // com o e-mail trocado, o "esqueci a senha" entregava a conta a quem
+    // trocou: acesso de outra pessoa só o super admin troca
     const adminDeAeB = {
       role: Role.ADMIN,
       churchRoles: [
@@ -80,28 +82,38 @@ describe('UserService — troca de e-mail/CPF entre igrejas', () => {
         { churchId: 'B', role: Role.ADMIN },
       ],
     };
-    const { service, mail, tx } = montar(adminDeAeB, ['B']);
+    const { service, tx } = montar(adminDeAeB, ['B']);
 
-    await service.update('alvo', { email: 'novo@igrejab.com' } as any, 'admin');
-
-    expect(tx.user.update).toHaveBeenCalled();
-    expect(mail.sendMail).toHaveBeenCalledWith(
-      expect.objectContaining({ to: 'dono@igrejab.com' }),
-    );
-    expect(mail.loadTemplate).toHaveBeenCalledWith(
-      'email-changed',
-      expect.objectContaining({ novoEmail: 'no***@igrejab.com' }),
-    );
+    await expect(
+      service.update('alvo', { email: 'novo@igrejab.com' } as any, 'admin'),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(tx.user.update).not.toHaveBeenCalled();
   });
 
-  it('super admin troca', async () => {
-    const { service, tx } = montar(
+  it('admin também não troca o de quem não tem painel', async () => {
+    const adminDeA = {
+      role: Role.ADMIN,
+      churchRoles: [{ churchId: 'A', role: Role.ADMIN }],
+    };
+    const { service, tx } = montar(adminDeA, []);
+
+    await expect(
+      service.update('alvo', { email: 'novo@x.com' } as any, 'admin'),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(tx.user.update).not.toHaveBeenCalled();
+  });
+
+  it('super admin troca, e o e-mail antigo é avisado', async () => {
+    const { service, tx, mail } = montar(
       { role: Role.SUPER_ADMIN, churchRoles: [] },
       ['B'],
     );
 
     await service.update('alvo', { email: 'novo@igrejab.com' } as any, 'sa');
     expect(tx.user.update).toHaveBeenCalled();
+    expect(mail.sendMail).toHaveBeenCalledWith(
+      expect.objectContaining({ to: 'dono@igrejab.com' }),
+    );
   });
 
   it('editar outro campo de quem é de outra igreja continua permitido', async () => {

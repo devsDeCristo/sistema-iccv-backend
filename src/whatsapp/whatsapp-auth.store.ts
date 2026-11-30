@@ -5,6 +5,7 @@ import type {
 } from 'baileys';
 import { PrismaService } from 'src/prisma';
 import { loadBaileys } from './baileys.loader';
+import { SecretCryptoService } from 'src/crypto/secret-crypto.service';
 
 /**
  * Estado de autenticação do Baileys guardado no Postgres, **por igreja**.
@@ -26,6 +27,39 @@ import { loadBaileys } from './baileys.loader';
 
 const CHAVE_CREDENCIAIS = 'creds';
 
+/**
+ * A sessão vai cifrada para o banco, no mesmo cofre das credenciais de
+ * gateway (`PAYMENT_CREDENTIALS_KEY`). Em claro, quem tivesse um dump ou um
+ * backup do banco tomava o número de WhatsApp da igreja. Até 30/11/2026 ia em
+ * claro; essas linhas antigas continuam legíveis e são cifradas na primeira
+ * leitura (`abrir` + `gravar`), sem precisar parear de novo.
+ *
+ * Sem a chave configurada (ambiente local), grava em claro como antes.
+ */
+let cofre: SecretCryptoService | undefined;
+const cofreDaSessao = () => (cofre ??= new SecretCryptoService());
+
+/** O envelope do cofre começa por `v<versão>.`; o JSON em claro, nunca */
+const ehEnvelope = (data: string) => /^v\d+\./.test(data);
+const contextoDe = (churchId: string, id: string) =>
+  `whatsapp:${churchId}:${id}`;
+
+function selar(churchId: string, id: string, texto: string) {
+  const c = cofreDaSessao();
+  return c.disponivel ? c.cifrar(texto, contextoDe(churchId, id)) : texto;
+}
+
+/** O texto da linha, e se ela ainda está em claro (para cifrar de novo) */
+function abrir(churchId: string, id: string, data: string) {
+  if (ehEnvelope(data)) {
+    return {
+      texto: cofreDaSessao().decifrar<string>(data, contextoDe(churchId, id)),
+      emClaro: false,
+    };
+  }
+  return { texto: data, emClaro: cofreDaSessao().disponivel };
+}
+
 /** Chave de uma entrada do Signal: `pre-key-3`, `session-5511...`, etc. */
 const chaveDe = (tipo: string, id: string) => `${tipo}-${id}`;
 
@@ -45,19 +79,27 @@ export async function useDatabaseAuthState(
     const linha = await prisma.whatsappAuth.findUnique({
       where: { churchId_id: { churchId, id } },
     });
+    if (!linha) return null;
 
-    return linha ? JSON.parse(linha.data, BufferJSON.reviver) : null;
+    const { texto, emClaro } = abrir(churchId, id, linha.data);
+    const valor = JSON.parse(texto, BufferJSON.reviver);
+    if (emClaro) await gravar(id, valor);
+    return valor;
   };
 
-  const gravar = async (id: string, valor: unknown) => {
-    const data = JSON.stringify(valor, BufferJSON.replacer);
+  async function gravar(id: string, valor: unknown) {
+    const data = selar(
+      churchId,
+      id,
+      JSON.stringify(valor, BufferJSON.replacer),
+    );
 
     await prisma.whatsappAuth.upsert({
       where: { churchId_id: { churchId, id } },
       create: { churchId, id, data },
       update: { data },
     });
-  };
+  }
 
   const apagar = async (id: string) => {
     await prisma.whatsappAuth.deleteMany({ where: { churchId, id } });
@@ -83,10 +125,14 @@ export async function useDatabaseAuthState(
           const porChave = new Map(linhas.map((l) => [l.id, l.data]));
 
           for (const id of ids) {
-            const data = porChave.get(chaveDe(tipo, id));
+            const chave = chaveDe(tipo, id);
+            const data = porChave.get(chave);
             if (!data) continue;
 
-            let valor = JSON.parse(data, BufferJSON.reviver);
+            const { texto, emClaro } = abrir(churchId, chave, data);
+            let valor = JSON.parse(texto, BufferJSON.reviver);
+            // a linha antiga, em claro, sai daqui cifrada
+            if (emClaro) await gravar(chave, valor);
 
             // A biblioteca espera este tipo já desempacotado; os outros ela
             // consome como vieram.
@@ -150,7 +196,7 @@ export async function hasStoredCredentials(
     where: { churchId_id: { churchId, id: CHAVE_CREDENCIAIS } },
   });
 
-  return linhaEstaPareada(linha);
+  return linhaEstaPareada(churchId, linha);
 }
 
 /**
@@ -171,18 +217,24 @@ export async function churchIdsComSessao(
   const pareadas: string[] = [];
 
   for (const linha of linhas) {
-    if (await linhaEstaPareada(linha)) pareadas.push(linha.churchId);
+    if (await linhaEstaPareada(linha.churchId, linha)) {
+      pareadas.push(linha.churchId);
+    }
   }
 
   return pareadas;
 }
 
 /** Ver a nota de `hasStoredCredentials`: o que vale é o `registered`. */
-async function linhaEstaPareada(linha: { data: string } | null) {
+async function linhaEstaPareada(
+  churchId: string,
+  linha: { data: string } | null,
+) {
   if (!linha) return false;
 
   const { BufferJSON } = await loadBaileys();
-  const creds: AuthenticationCreds = JSON.parse(linha.data, BufferJSON.reviver);
+  const { texto } = abrir(churchId, CHAVE_CREDENCIAIS, linha.data);
+  const creds: AuthenticationCreds = JSON.parse(texto, BufferJSON.reviver);
 
   return !!creds?.registered;
 }

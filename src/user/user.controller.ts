@@ -24,7 +24,20 @@ import { UserDTO } from './dto/user.dto';
 import { UpdateMeDto } from './dto/update-me.dto';
 import { PermissoesEmMassaDto } from './dto/permissoes-em-massa.dto';
 import { UserService } from './user.service';
-import { uploadImageFirebase } from 'src/utils/uploadImgFirebase';
+import { randomUUID } from 'crypto';
+import {
+  resolveImageExtension,
+  uploadImageFirebase,
+} from 'src/utils/uploadImgFirebase';
+
+/**
+ * O caminho da foto no bucket. Sai do id da pessoa e de um sorteio, nunca do
+ * nome do arquivo: com o `originalname`, duas pessoas que mandassem
+ * `image.jpg` trocavam de foto, e qualquer logado sobrescrevia arquivo de
+ * outro caminho (a logo de um evento) só escolhendo o nome.
+ */
+const caminhoDaFoto = (userId: string, file: Express.Multer.File) =>
+  `users/${userId}/foto-${randomUUID()}.${resolveImageExtension(file)}`;
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from 'src/decorators/auth.guard';
 import { RolesGuard } from 'src/decorators/roles.guard';
@@ -134,7 +147,10 @@ export class UserController {
     @Req() req: any,
   ) {
     conferirFoto(file);
-    const { url } = await uploadImageFirebase(file, file.originalname);
+    const { url } = await uploadImageFirebase(
+      file,
+      caminhoDaFoto(req.user.userId, file),
+    );
     await this.userService.setProfilePhoto(
       req.user.userId,
       url,
@@ -232,7 +248,7 @@ export class UserController {
     await this.userService.assertPodeTrocarFoto(req.user?.userId, id);
 
     // reaproveita o util para não duplicar o cacheControl e o versionamento da URL
-    const { url } = await uploadImageFirebase(file, file.originalname);
+    const { url } = await uploadImageFirebase(file, caminhoDaFoto(id, file));
 
     await this.userService.setProfilePhoto(id, url, req.user?.userId);
     return { message: 'Foto de perfil atualizada com sucesso' };

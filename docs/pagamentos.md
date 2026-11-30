@@ -490,6 +490,23 @@ na tela e na rota. Cada clique fala com o gateway uma vez por cobrança pendente
 
 ---
 
+## 8.1. Comprovante privado
+
+O comprovante de baixa manual (`PUT /payments/:paymentId`, campo
+`receiptFile`) tem nome, banco e valor de quem pagou. Ele é gravado privado no
+bucket (`salvarNoBucket`, em `events/<evento>/payments/receipt-<id>-<ts>`) e o
+payload guarda o caminho (`comprovanteFilePath`) e o tipo. Só sai pela API:
+`GET /payments/:paymentId/receipt`, para a tesouraria, o admin e o tesoureiro
+ou admin do evento (o `EventTenantGuard` acha o evento pelo pagamento). A rota
+só lê caminho de comprovante (`comprovante` no service, com teste em
+`comprovante-privado.spec.ts`).
+
+Até 30/11/2026 ia com URL pública (`uploadImageFirebase`), e as regras do
+bucket deixavam qualquer pessoa listar e baixar os comprovantes (564 arquivos)
+e os currículos. Os antigos continuam com `comprovanteFileUrl`, de onde a rota
+tira o caminho. As regras novas estão em `storage.rules`, na raiz do repo, e
+fecham tudo o que não é imagem do site.
+
 ## 9. Armadilhas já pisadas
 
 Cada uma destas custou tempo. Estão aqui para não custarem de novo.
@@ -586,3 +603,16 @@ travar ali barraria a edição de quem já tem um gravado errado.
   Pagar.me. Nenhuma igreja usa o Ton hoje, então não quebra nada agora.
 - **No PayPal, o link substituído não é cancelado** (o Orders v2 não oferece) e
   expira sozinho em 6 h. Ver [`paypal.md`](./paypal.md#em-aberto).
+
+## Proteções de 30/11/2026
+
+- **Checkout de outra pessoa:** `POST /events/:idEvent/users/:idUser/payments`
+  confere o vínculo com **este** evento (`assertCanSeePayments` com o
+  `eventId`). Antes, ser admin de qualquer evento bastava para abrir cobrança
+  em nome de alguém num evento de outra igreja.
+- **Payload na lista de pagamentos:** só sai o que a tela lê
+  (`CHAVES_DO_PAYLOAD_NA_TELA`: código da transação e comprovante). O resto é o
+  corpo do gateway (nome, documento, telefone, endereço do pagador, dados do
+  cartão).
+- **Erros no log:** só a mensagem. O objeto inteiro levava o corpo do gateway e
+  os argumentos do Prisma, com os dados de quem paga.

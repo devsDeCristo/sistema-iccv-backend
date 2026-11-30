@@ -64,6 +64,7 @@ import {
   tesoureiroDoEvento,
 } from 'src/auth/tesoureiro-do-evento';
 import { adminDoEvento, eventosDoAdmin } from 'src/auth/admin-do-evento';
+import { paraLista } from 'src/user/dados-sensiveis';
 import { AvisoDeAcesso, avisarAcessoAoEvento } from './aviso-de-acesso';
 import {
   filtroDeEventoEmTeste,
@@ -1161,7 +1162,7 @@ export class EventService {
     return transformData(events);
   }
 
-  private handleformatUsers(data: any[]) {
+  private handleformatUsers(data: any[], comFicha = false) {
     return data.map((item) => {
       /** 🔹 Agrupa roles por grupo */
       const groupsMap = new Map<string, any>();
@@ -1201,9 +1202,13 @@ export class EventService {
         capacity: t.team.capacity,
       }));
 
-      /** 🔹 Nunca expor o hash da senha na listagem de inscritos */
+      // sem os campos da conta e, para quem não administra o evento, sem a
+      // ficha de cuidado (ver `findUsers`)
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { password, ...user } = item.user;
+      const { bedrooms: _q, TeamOnUsers: _t, ...user } = paraLista(
+        item.user,
+        comFicha,
+      );
 
       return {
         ...user,
@@ -1214,7 +1219,8 @@ export class EventService {
         teams,
         /** 🔹 Liberação de menor de idade para este evento — ver MinorApprovalStatus */
         minorApprovalStatus: item.minorApprovalStatus,
-        signedTermUrl: item.signedTermUrl,
+        // o termo assinado tem o documento do responsável: ficha de cuidado
+        signedTermUrl: comFicha ? item.signedTermUrl : null,
         minorApprovalReviewedById: item.minorApprovalReviewedById,
         minorApprovalReviewedAt: item.minorApprovalReviewedAt,
         minorApprovalRejectionReason: item.minorApprovalRejectionReason,
@@ -2295,9 +2301,15 @@ export class EventService {
 
     // ensaio de configuração só aparece para quem administra aquela igreja
     // (ou aquele evento)
-    const testFilter = doAdmin.length
-      ? { OR: [filtroDeEventoEmTeste(requester), { id: { in: doAdmin } }] }
-      : filtroDeEventoEmTeste(requester);
+    //
+    // Filtro vazio (super admin) não entra no `OR`: o Prisma descarta o `{}`
+    // ali dentro, e o `OR` ficava só com os eventos de que ele é admin. Foi o
+    // que fez o DEV que é admin de um evento enxergar só esse evento no painel.
+    const ensaio = filtroDeEventoEmTeste(requester);
+    const testFilter =
+      doAdmin.length && Object.keys(ensaio).length
+        ? { OR: [ensaio, { id: { in: doAdmin } }] }
+        : ensaio;
 
     const events = await this.prisma.event
       .findMany({
@@ -2354,7 +2366,6 @@ export class EventService {
     requesterId?: string,
     options: { embedImages?: boolean; emPainel?: boolean } = {},
   ) {
-    const emPainel = options.emPainel ?? false;
     try {
       const requester = requesterId
         ? await this.prisma.user.findUnique({
@@ -2362,6 +2373,18 @@ export class EventService {
             select: SELECT_TENANT,
           })
         : null;
+
+      /**
+       * `?painel=true` de quem não entra no painel vale como catálogo. Até
+       * 30/11/2026 o parâmetro bastava: qualquer logado recebia a equipe do
+       * evento (com os e-mails) e os links dos grupos de WhatsApp.
+       */
+      const emPainel =
+        !!options.emPainel &&
+        (ADMIN_AREA_ROLES.includes(perfilEfetivo(requester) as Role) ||
+          (!!requesterId &&
+            (!!(await tesoureiroDoEvento(this.prisma, requesterId, id)) ||
+              (await adminDoEvento(this.prisma, requesterId, id)))));
 
       const event = await this.prisma.event.findUnique({
         where: { id },
@@ -2443,6 +2466,11 @@ export class EventService {
        */
       const comCobranca = {
         ...event,
+        // o link do grupo de WhatsApp é de quem se inscreveu no grupo: a
+        // página do evento o lê dos grupos do inscrito, não daqui
+        groupRoles: emPainel
+          ? event.groupRoles
+          : event.groupRoles.map((grupo) => ({ ...grupo, link: null })),
         // `modulePayment` segue o nome antigo para a tela: agora sai do plano
         church: {
           name: event.church.name,
@@ -3410,7 +3438,15 @@ export class EventService {
     });
   }
 
-  async findUsers(eventId: string) {
+  /**
+   * A lista de inscritos. Os campos da conta (e o dízimo) não saem nunca; a
+   * ficha de cuidado (saúde, religião, emergência, observações, o termo do
+   * menor) só sai para quem administra o evento — a tesouraria cuida de
+   * pagamento. Até 30/11/2026 saía a linha inteira do usuário para todos.
+   */
+  async findUsers(eventId: string, requesterId?: string) {
+    const comFicha = await this.administraOEvento(eventId, requesterId);
+
     return this.prisma.eventOnUsers
       .findMany({
         where: { eventId },
@@ -3457,7 +3493,27 @@ export class EventService {
           },
         },
       })
-      .then((data) => this.handleformatUsers(data));
+      .then((data) => this.handleformatUsers(data, comFicha));
+  }
+
+  /** Super admin, admin da igreja do evento ou admin deste evento */
+  private async administraOEvento(eventId: string, requesterId?: string) {
+    if (!requesterId) return false;
+    const [requester, evento] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: requesterId },
+        select: SELECT_TENANT,
+      }),
+      this.prisma.event.findUnique({
+        where: { id: eventId },
+        select: { churchId: true },
+      }),
+    ]);
+    if (isSuperAdmin(requester)) return true;
+    if (evento && perfilNaIgreja(requester, evento.churchId) === Role.ADMIN) {
+      return true;
+    }
+    return adminDoEvento(this.prisma, requesterId, eventId);
   }
 
   async findUsersInWaitlist(idEvent: string) {

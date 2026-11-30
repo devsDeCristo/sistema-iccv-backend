@@ -19,6 +19,7 @@ import {
   captchaValido,
   FALHAS_PARA_BLOQUEIO,
   FALHAS_PARA_CAPTCHA,
+  CPFS_INEXISTENTES_PARA_CAPTCHA,
   JANELA_MS,
   situacaoDoLogin,
 } from './protecao-de-login';
@@ -124,6 +125,23 @@ export class AuthService {
     };
   }
 
+  /**
+   * Quantos documentos sem cadastro este IP tentou na janela. O freio por
+   * documento não pega a varredura: cada CPF é tentado uma vez só, e o "não
+   * encontrado" diz quais existem. O IP pede captcha, e não bloqueia: muita
+   * gente entra pelo mesmo Wi-Fi da igreja.
+   */
+  private async cpfsInexistentesDoIp(ip?: string | null) {
+    if (!ip) return 0;
+    return this.prisma.loginAttempt.count({
+      where: {
+        ip,
+        reason: LoginFailureReason.USER_NOT_FOUND,
+        createdAt: { gt: new Date(Date.now() - JANELA_MS) },
+      },
+    });
+  }
+
   async validateUser(
     document: string,
     password: string,
@@ -141,8 +159,14 @@ export class AuthService {
       );
     }
 
+    // varredura de CPF: muitos documentos inexistentes do mesmo IP pedem o
+    // captcha também (ver `cpfsInexistentesDoIp`)
+    const varredura =
+      (await this.cpfsInexistentesDoIp(contexto?.ip)) >=
+      CPFS_INEXISTENTES_PARA_CAPTCHA;
+
     if (
-      situacao.exigeCaptcha &&
+      (situacao.exigeCaptcha || varredura) &&
       !(await captchaValido(contexto?.captchaToken, contexto?.ip))
     ) {
       throw new UnauthorizedException({

@@ -212,3 +212,15 @@ isso é preciso:
 igreja A inscrevia qualquer pessoa pelo id num evento da A e, com isso, a
 trazia para o próprio escopo, onde lia o cadastro completo. Foi metade do
 caminho da tomada de conta descrita em `docs/usuarios.md`.
+
+## Lista de inscritos sem dado a mais (30/11/2026)
+
+`GET /events/:idEvent/users` (`findUsers`) não devolve mais a linha inteira do
+usuário. Saem sempre de fora os campos da conta (`CAMPOS_DA_CONTA`: hash e data
+da senha, data do consentimento, bloqueio e o valor do dízimo). A ficha de
+cuidado (`CAMPOS_DA_FICHA`: saúde, religião, contato de emergência,
+observações, responsável) e o termo assinado do menor (`signedTermUrl`) só
+saem para quem administra o evento: super admin, admin da igreja do evento ou
+admin deste evento (`administraOEvento`). A tesouraria cuida de pagamento e
+recebe a lista sem nada disso. A regra fica em `paraLista`
+(`src/user/dados-sensiveis.ts`).

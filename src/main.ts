@@ -1,4 +1,5 @@
 import * as dotenv from 'dotenv';
+import { origensPermitidas } from './common/origens';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
@@ -32,6 +33,18 @@ const protectSwagger = (req: Request, res: Response, next: NextFunction) => {
 
   if (!swaggerPath) return next();
 
+  /**
+   * Sem usuário e senha configurados, a documentação não existe. Até
+   * 30/11/2026 valia `admin` / `!password@`, escritos aqui no código, e a
+   * produção rodava sem as variáveis: o mapa inteiro da API ficava aberto a
+   * quem lesse o repositório.
+   */
+  const expectedUsername = process.env.SWAGGER_USERNAME;
+  const expectedPassword = process.env.SWAGGER_PASSWORD;
+  if (!expectedUsername || !expectedPassword) {
+    return res.status(404).send('Not Found');
+  }
+
   const authorization = req.headers.authorization;
 
   if (authorization?.startsWith('Basic ')) {
@@ -43,8 +56,6 @@ const protectSwagger = (req: Request, res: Response, next: NextFunction) => {
       const separator = credentials.indexOf(':');
       const username = credentials.slice(0, separator);
       const password = credentials.slice(separator + 1);
-      const expectedUsername = process.env.SWAGGER_USERNAME || 'admin';
-      const expectedPassword = process.env.SWAGGER_PASSWORD || '!password@';
 
       if (
         separator > 0 &&
@@ -101,11 +112,34 @@ async function bootstrap() {
   );
   app.use(urlencoded({ extended: true, limit: '50mb' }));
   app.use(protectSwagger);
+
+  // a pilha não se anuncia (`X-Powered-By: Express`)
+  app.disable('x-powered-by');
+  /**
+   * Cabeçalhos de segurança, sem dependência nova: o navegador não adivinha
+   * tipo de arquivo (um comprovante não vira script), a API não entra em
+   * iframe e o HTTPS fica obrigatório para o navegador que já passou por aqui.
+   */
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader(
+      'Strict-Transport-Security',
+      'max-age=31536000; includeSubDomains',
+    );
+    next();
+  });
+
   const port = process.env.PORT;
+
   app.enableCors({
-    origin: true,
+    // só o site (ver `origensPermitidas`)
+    origin: origensPermitidas(),
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
-    credentials: true,
+    // o token vai no cabeçalho, não em cookie: credencial do navegador não
+    // tem o que fazer aqui
+    credentials: false,
     // sem isto o navegador esconde o Content-Disposition do JS, e quem baixa um
     // arquivo (PDF do quadrante) não consegue ler o nome que o servidor mandou
     exposedHeaders: ['Content-Disposition'],

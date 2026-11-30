@@ -38,6 +38,7 @@ import { alcanceDoAdminDeEvento } from 'src/auth/admin-do-evento';
 import {
   aplicarConsentimento,
   CAMPOS_SENSIVEIS,
+  paraLista,
   separarSensiveis,
 } from './dados-sensiveis';
 import { ContextoDoAceite, registrarAceite } from 'src/terms/terms.service';
@@ -139,7 +140,9 @@ export class UserService {
         await registrarAceite(this.prisma, user.id, contexto);
       }
 
-      const payload = { username: user.cpf, sub: user.id };
+      // o nome, como no login: com o CPF aqui, ele saía em todo log de
+      // requisição (o rótulo do log é o `username` do token)
+      const payload = { username: user.fullName, sub: user.id };
       // o hash não sai daqui: a tela guarda este objeto no navegador, e com o
       // hash em mãos dá para tentar adivinhar a senha fora do sistema
       const { password: _hash, ...semSenha } = user;
@@ -176,12 +179,19 @@ export class UserService {
    * É uma trava separada do recorte por igreja: o dev não pertence a igreja
    * nenhuma, então `assertCanReachUser` sozinho não o protege de um super
    * admin, que atravessa todas.
+   *
+   * A conta do super admin segue a mesma hierarquia: só um dev, ou ele
+   * mesmo, a altera. Sem isso um super admin rebaixava outro, e um admin
+   * trocava a foto do super admin inscrito num evento da igreja dele.
    */
   private assertDevAccountIsUntouchable(
     targetRole?: number | null,
     requesterRole?: number | null,
+    propriaConta = false,
   ) {
-    if (isDevRole(targetRole) && !isDevRole(requesterRole)) {
+    if (propriaConta || isDevRole(requesterRole)) return;
+
+    if (isDevRole(targetRole) || targetRole === Role.SUPER_ADMIN) {
       // a mensagem não conta o perfil de quem está do outro lado
       throw new ForbiddenException(
         'Você não tem permissão para alterar o cadastro desta pessoa',
@@ -207,7 +217,11 @@ export class UserService {
       }),
     ]);
 
-    this.assertDevAccountIsUntouchable(target?.role, requester?.role);
+    this.assertDevAccountIsUntouchable(
+      target?.role,
+      requester?.role,
+      requesterId === targetId,
+    );
   }
 
   async setProfilePhoto(
@@ -348,9 +362,24 @@ export class UserService {
       },
     });
 
-    // o hash da senha não sai na lista: o painel vê todos os cadastros, e com
-    // os hashes em mãos daria para tentar adivinhar as senhas fora do sistema
-    return users.map(({ password: _hash, ...user }) => user);
+    // Os campos da conta (hash da senha, dízimo, datas de controle) não saem
+    // para ninguém. O super admin, soberano, vê o cadastro — a tela de
+    // Usuários é dele. Os outros perfis só usam esta lista para escolher
+    // alguém ("adicionar inscrito", quartos): recebem só a identificação.
+    // Até 30/11/2026 o admin de evento recebia CPF, saúde e dízimo de toda a
+    // igreja por aqui.
+    if (isSuperAdmin(requester)) {
+      return users.map((user) => paraLista(user, true));
+    }
+    return users.map((user) => ({
+      id: user.id,
+      fullName: user.fullName,
+      email: user.email,
+      profilePhotoUrl: user.profilePhotoUrl,
+      role: user.role,
+      churchRoles: user.churchRoles,
+      events: user.events,
+    }));
   }
 
   /**
@@ -829,7 +858,11 @@ export class UserService {
       // super admin pediria a redefinição de senha pelo CPF do dev
       // (POST /auth/password/request, que envia o código para o e-mail
       // gravado) e assumiria a conta sem nunca tocar na permissão.
-      this.assertDevAccountIsUntouchable(userExists.role, requester?.role);
+      this.assertDevAccountIsUntouchable(
+        userExists.role,
+        requester?.role,
+        requesterId === id,
+      );
 
       // só admin altera permissão — para os demais o campo é ignorado,
       // já que o formulário de perfil devolve o usuário inteiro no payload
@@ -850,13 +883,19 @@ export class UserService {
           // em B não edita o cadastro de quem só tem relação com B
           await this.assertUserInScope(requester, id, [Role.ADMIN]);
 
-          // Tomada de conta entre igrejas: com o e-mail trocado, o "esqueci a
-          // senha" manda o código para o endereço novo. Estar no escopo não
-          // basta — basta a pessoa ter se inscrito num evento da igreja (ou
-          // ser inscrita por ela) —, então o acesso de quem tem painel em
-          // outra igreja só é trocado por quem administra todas as dela.
+          // Tomada de conta: com o e-mail trocado, o "esqueci a senha" manda
+          // o código para o endereço novo e a conta passa a ser de quem
+          // trocou. Estar no escopo do admin não protege ninguém — basta ter
+          // se inscrito num evento da igreja, ou ter sido posto como membro
+          // dela pela busca, que alcança o sistema todo. Até 30/11/2026 o
+          // admin trocava o e-mail de quem não tinha painel; agora o acesso
+          // de outra pessoa só o super admin troca. A própria pessoa troca
+          // pelo perfil, confirmando a senha.
           if (requesterId !== id && mudaAcesso(data, userExists)) {
-            await this.assertAdministraTodasAsIgrejasDe(requester, id);
+            throw new ForbiddenException(
+              'O e-mail e o CPF de outra pessoa só são trocados pelo super ' +
+                'admin. A própria pessoa troca pelo perfil.',
+            );
           }
         }
 
@@ -971,7 +1010,10 @@ export class UserService {
       });
     } catch (error) {
       if (error instanceof HttpException) throw error;
-      console.log(error);
+      // só a mensagem: o erro do Prisma traz os argumentos, com o cadastro
+      this.logger.error(
+        `Falha ao atualizar o cadastro: ${(error as Error)?.message}`,
+      );
       throw new InternalServerErrorException();
     }
 
@@ -1188,29 +1230,6 @@ export class UserService {
     }
 
     return { atualizados, falhas };
-  }
-
-  /**
-   * Quem tem vínculo de painel (admin/tesouraria) em alguma igreja que o
-   * requisitante não administra não tem o acesso (e-mail, CPF) trocado por
-   * ele. Só o super admin, que alcança todas, ou quem administra todas elas.
-   */
-  private async assertAdministraTodasAsIgrejasDe(
-    requester: TenantRequester | null,
-    targetId: string,
-  ) {
-    const vinculos = await this.prisma.userChurchRole.findMany({
-      where: { userId: targetId },
-      select: { churchId: true },
-    });
-    const minhas = churchIdsComPerfil(requester, [Role.ADMIN]);
-
-    if (vinculos.some((vinculo) => !minhas.includes(vinculo.churchId))) {
-      throw new ForbiddenException(
-        'Esta pessoa tem acesso ao painel de outra igreja: só quem administra ' +
-          'todas as igrejas dela troca o e-mail ou o CPF.',
-      );
-    }
   }
 
   /** Falha de e-mail não desfaz a troca: fica no log. */

@@ -12,6 +12,7 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import { origensPermitidas } from 'src/common/origens';
 
 /** Uma sala por evento: o check-in de um evento não interessa aos outros. */
 const room = (eventId: string) => `checkin:${eventId}`;
@@ -26,7 +27,7 @@ const room = (eventId: string) => `checkin:${eventId}`;
  */
 @WebSocketGateway({
   namespace: '/checkin',
-  cors: { origin: true, credentials: true },
+  cors: { origin: origensPermitidas() },
 })
 export class CheckinGateway implements OnGatewayConnection {
   private readonly logger = new Logger(CheckinGateway.name);
@@ -54,9 +55,11 @@ export class CheckinGateway implements OnGatewayConnection {
     }
 
     try {
-      const payload = this.jwtService.verify(token, {
-        secret: process.env.JWT_SECRET || 'default_secret',
-      });
+      // sem segredo configurado ninguém entra: com o padrão que havia aqui,
+      // qualquer um assinava um token aceito pelo socket
+      const secret = process.env.JWT_SECRET;
+      if (!secret) throw new Error('JWT_SECRET ausente');
+      const payload = this.jwtService.verify(token, { secret });
 
       // guardado para o `join`: é por ele que se confere de quem é a sala.
       // O perfil não vem daqui — o token dura 24h e o vínculo pode ter mudado.

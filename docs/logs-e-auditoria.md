@@ -162,3 +162,11 @@ Tela correspondente: `ic-front/docs/logs-e-logins.md` (atividades e login) e
 em modo desktop, Android disfarçado de "K", Windows, macOS, navegadores e
 apps embutidos). Não há spec para o middleware de auditoria em si
 (`prisma.service.ts`) nem para `logs.service.ts`.
+
+## O que não entra no log (30/11/2026)
+
+`REDACTED_FIELDS` (`src/prisma/prisma.service.ts`) passou a tirar também
+saúde, religião e o dízimo do `User`, e o `payload` do `Payment`. O log guarda
+que mudou, sem o valor. Revogar o consentimento apaga esses dados, e uma cópia
+eterna em `logs` desfazia isso. Os logs gravados antes continuam com os
+valores: limpá-los é uma operação à parte no banco.

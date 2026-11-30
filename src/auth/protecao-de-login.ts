@@ -12,6 +12,12 @@ const logger = new Logger('ProtecaoDeLogin');
  */
 export const FALHAS_PARA_CAPTCHA = 2;
 export const FALHAS_PARA_BLOQUEIO = 5;
+/**
+ * Documentos sem cadastro, do mesmo IP, na janela, a partir dos quais o login
+ * pede captcha. Alto o bastante para um Wi-Fi de igreja em dia de inscrição;
+ * baixo para quem varre CPFs.
+ */
+export const CPFS_INEXISTENTES_PARA_CAPTCHA = 10;
 /** Janela em que as falhas se somam, e também a duração do bloqueio. */
 export const JANELA_MS = 15 * 60 * 1000;
 

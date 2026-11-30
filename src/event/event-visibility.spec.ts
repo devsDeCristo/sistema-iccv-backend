@@ -1,5 +1,6 @@
 import { ChurchStatus, EventStatus } from '@prisma/client';
 import { Role } from 'src/auth/roles';
+import { EventService } from './event.service';
 import {
   filtroDeEventoEmTeste,
   podeVerEventoEmTeste,
@@ -85,5 +86,57 @@ describe('podeVerEventoEmTeste', () => {
       podeVerEventoEmTeste({ role: Role.USER, churchRoles: [] }, IGREJA_A),
     ).toBe(false);
     expect(podeVerEventoEmTeste(null, IGREJA_A)).toBe(false);
+  });
+});
+
+/**
+ * O caso de produção (30/11/2026): o DEV, admin de um evento da Igreja de
+ * Teste, abria o painel e via só esse evento. O filtro de ensaio dele é `{}`,
+ * e dentro de um `OR` o Prisma descarta o vazio — o `OR` ficava só com o
+ * evento de que ele é admin.
+ */
+describe('findAll do painel — super admin que é admin de evento', () => {
+  const montar = (requester: object) => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const prisma = {
+      user: { findUnique: jest.fn().mockResolvedValue(requester) },
+      eventTreasurer: { findMany: jest.fn().mockResolvedValue([]) },
+      eventAdmin: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([{ event: { id: 'ev-teste', name: 'Teste' } }]),
+      },
+      event: { findMany },
+    };
+    const service = new EventService(prisma as any, {} as any, {} as any);
+    return { service, findMany };
+  };
+
+  it('o vínculo de admin de evento não recorta a lista do super admin', async () => {
+    const { service, findMany } = montar({ role: Role.DEV, churchRoles: [] });
+
+    await service.findAll({}, 'dev', true);
+
+    // sem filtro de ensaio nem de igreja: todos os eventos de todas as igrejas
+    expect(findMany.mock.calls[0][0].where.AND).toEqual([{}, {}]);
+  });
+
+  it('o admin de igreja continua vendo o ensaio do evento que administra fora dela', async () => {
+    const { service, findMany } = montar({
+      role: Role.ADMIN,
+      churchRoles: [{ churchId: IGREJA_A, role: Role.ADMIN }],
+    });
+
+    await service.findAll({}, 'admin', true);
+
+    expect(findMany.mock.calls[0][0].where.AND[0]).toEqual({
+      OR: [
+        filtroDeEventoEmTeste({
+          role: Role.ADMIN,
+          churchRoles: [{ churchId: IGREJA_A, role: Role.ADMIN }],
+        }),
+        { id: { in: ['ev-teste'] } },
+      ],
+    });
   });
 });

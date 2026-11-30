@@ -330,3 +330,15 @@ igreja). A mesma pessoa pode ser admin de uma igreja e tesouraria de outra.
 | `GET /logs/login-attempts` | só `DEV` |
 | Rotas sob `/events/:idEvent/...` de painel | perfil de igreja exigido, na igreja daquele evento |
 | Rotas sob `/churches/:churchId/...` de painel | perfil de igreja exigido, naquela igreja |
+
+## Varredura de CPF (30/11/2026)
+
+O login responde "não encontrado" para CPF sem cadastro, e é isso que leva a
+pessoa ao cadastro. O freio por documento não pega quem testa um CPF de cada
+vez. Por isso, a partir de `CPFS_INEXISTENTES_PARA_CAPTCHA` (10) documentos
+inexistentes do mesmo IP na janela, o login pede captcha
+(`cpfsInexistentesDoIp`). Pede captcha e não bloqueia: muita gente entra pelo
+Wi-Fi da igreja. Teste em `varredura-de-cpf.spec.ts`.
+
+O socket do check-in não aceita mais token sem `JWT_SECRET` configurado (antes
+caía num segredo padrão).

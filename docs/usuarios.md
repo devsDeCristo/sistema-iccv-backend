@@ -180,8 +180,12 @@ Só admin edita. Regras em `UserService.resolveVinculos`:
   `email-changed`, com o endereço novo mascarado: `fu***@gmail.com`). Vale
   para qualquer conta, inclusive de usuário comum. Falha de envio não desfaz a
   troca; fica no log.
-- **Super admin não é editável por quem está abaixo dele** (só outro super
-  admin edita um super admin).
+- **Super admin só é alterado pelo Dev ou por ele mesmo.** Dev e super admin
+  são soberanos, e só o Dev está acima do super admin: outro super admin não o
+  edita nem o rebaixa, e admin não troca nem a foto dele (o admin alcançava o
+  super admin inscrito num evento da igreja). A trava é a mesma da conta Dev
+  (`assertDevAccountIsUntouchable`), com teste em `conta-soberana.spec.ts`.
+  Até 30/11/2026 qualquer super admin editava outro.
 - **Conceder Super Admin:** só quem já é super admin concede.
 - **Conceder Dev:** só quem já é Dev concede (super admin não pode criar Dev).
 - **`role`** só aceita `DEV`, `SUPER_ADMIN` ou `USER` nesta rota — Admin e
@@ -236,7 +240,8 @@ Arquivos: `src/user/user.service.ts` (`atualizarPermissoesEmMassa`),
 - A permissão é conferida **antes** do upload (`assertPodeTrocarFoto`): evita
   que alguém sem acesso suba um arquivo no storage em nome de outra pessoa e
   só então leve `403`.
-- Mesma trava de conta Dev: só Dev troca a foto de um Dev.
+- Mesma trava de conta Dev: só Dev troca a foto de um Dev, e a de um super admin só o Dev ou ele mesmo.
+- **Caminho da foto no bucket:** `users/<id>/foto-<uuid>.<ext>` (`caminhoDaFoto`, no controller). Até 30/11/2026 era o nome do arquivo enviado, na raiz: duas pessoas com `image.jpg` trocavam de foto, e qualquer logado sobrescrevia outro arquivo escolhendo o nome.
 
 ## Exclusão de conta (`DELETE /users/:id`)
 
@@ -280,3 +285,20 @@ usuário-evento diretamente (`POST /:idUser/event/:idEvent`) está comentado no
 código, não removido — a inscrição em evento hoje passa só por
 `EventService`. Vale confirmar se ainda é necessário mantê-lo comentado ou se
 pode ser apagado.
+
+## Proteções de 30/11/2026
+
+- **`GET /users` recortado por perfil:** o super admin (soberano, dono da tela
+  de Usuários) recebe o cadastro sem os campos da conta (`paraLista`). Os
+  outros perfis usam a lista só para escolher alguém ("adicionar inscrito",
+  quartos) e recebem só a identificação: id, nome, e-mail, foto, perfil,
+  vínculos e eventos. Antes o admin de evento recebia CPF, saúde e o dízimo
+  de toda a igreja por aqui.
+- **E-mail e CPF de outra pessoa só o super admin troca.** Com o e-mail
+  trocado, o "esqueci a senha" manda o código para o endereço novo e a conta
+  passa a ser de quem trocou. O admin alcança gente demais para isso: basta a
+  pessoa ter se inscrito num evento da igreja ou ter sido posta como membro
+  pela busca, que alcança o sistema todo. A própria pessoa troca pelo perfil,
+  confirmando a senha. Teste em `troca-de-acesso.spec.ts`.
+- **Token do cadastro público** leva o nome em `username`, como o login. Com o
+  CPF ali, ele saía em todo log de requisição.

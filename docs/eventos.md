@@ -84,6 +84,7 @@ Quem cuida de um evento sem ser admin da igreja. **Pode ser qualquer usuário do
 - **Fora do evento:** a lista de Membros da igreja do evento (sem os pedidos) e o cadastro das pessoas que a igreja alcança — ver e **editar o perfil**, com os dados sensíveis. Não troca e-mail nem CPF (com o e-mail trocado, o "esqueci a senha" daria a conta a ele) e não edita quem tem perfil de painel (`docs/usuarios.md`). Vê os pagamentos de uma pessoa só nos eventos das igrejas dele.
 - **Como a rota o aceita** (`src/auth/admin-do-evento.ts`): `@AceitaAdminDoEvento()` na classe dos controllers do evento (eventos, pagamentos, quartos, equipes, transporte, crachás, check-in) no `GET churches/:churchId/membros` e no `GET /users` (recortado no service, ver `docs/usuarios.md`). Nas rotas do evento sem `@Roles` (inscrever outra pessoa, ver os pagamentos de um inscrito) o `EventTenantGuard` também aceita o admin deste evento, para quem tem perfil em outra igreja. Vale **só em rota cujo `@Roles` aceita admin** — rota só de dev continua fechada mesmo marcada. O `RolesGuard` deixa passar quem tem algum vínculo; o `EventTenantGuard` cobra que seja **deste** evento (rota sem evento, como criar evento, recusa); o `ChurchTenantGuard`, que seja de um evento **desta** igreja. O controller dos tesoureiros fica sem a marca de propósito.
 - **No painel:** `GET /events?painel=true` traz os eventos dele (ensaio inclusive), e `GET /events/:id?painel=true` abre o evento dele.
+- **Lista do painel (`findAll`):** o evento de que a pessoa é admin entra num `OR` com o filtro de ensaio dela. Para o super admin e o dev esse filtro é vazio (`{}`) e fica fora do `OR`, porque o Prisma descarta `{}` dentro de `OR`: o `OR` virava só "os eventos de que ele é admin". Foi o que, em 30/11/2026, fez o DEV que era admin do Evento Teste ver só esse evento no painel. Com teste em `event-visibility.spec.ts`.
 - **Sessão:** `login`, `/auth/validate` e `/auth/admin/validate` mandam `eventAdmins` (`eventId`, `eventName`, `churchId`, `churchName`, `modulos`). O painel admite quem tem perfil de painel **ou** vínculo de tesoureiro **ou** de admin de evento.
 - **Testes:** `event-tenant.guard.spec.ts`, `roles.guard.spec.ts`, `inscricao-de-terceiros.spec.ts`, `quadrante-acesso.spec.ts`, `event-equipe.spec.ts`.
 
@@ -253,3 +254,11 @@ implantação o aviso espera ela sair do teste. Ver
 ## Tela correspondente
 
 ic-front, `docs/admin-eventos.md`.
+
+## Detalhe do evento no painel (30/11/2026)
+
+`GET /events/:id?painel=true` só vale como painel para quem entra no painel
+(perfil de área administrativa, ou tesoureiro/admin deste evento). Para os
+outros, o parâmetro é ignorado e a resposta é a do catálogo: sem a equipe do
+evento (com os e-mails) e com os grupos sem o `link` do WhatsApp. A página do
+evento lê o link dos grupos do próprio inscrito, por outra rota.

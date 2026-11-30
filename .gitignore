@@ -41,3 +41,8 @@ lerna-debug.log*
 !.vscode/extensions.json
 # env real do deploy (fica no servidor, nunca no git)
 deploy/
+
+# planilhas com dados de pessoas (dízimos, inscritos) não entram no repositório
+*.xlsx
+*.xls
+*.csv

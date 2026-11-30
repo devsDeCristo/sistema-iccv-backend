@@ -9,10 +9,12 @@ import {
   Post,
   Put,
   Req,
+  Res,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { Response } from 'express';
 import { PaymentService } from './payment.service';
 import { CronService } from 'src/cron/cron.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
@@ -73,7 +75,13 @@ export class PaymentController {
     @Body() body: payloadCreatePaymentCheckoutDto,
     @Req() req: any,
   ) {
-    await this.paymentService.assertCanSeePayments(req.user?.userId, userId);
+    // com o evento: sem ele, ser admin de qualquer evento bastava para abrir
+    // cobrança em nome de outra pessoa num evento de outra igreja
+    await this.paymentService.assertCanSeePayments(
+      req.user?.userId,
+      userId,
+      eventId,
+    );
 
     return this.paymentService.createCheckout({
       userId,
@@ -252,6 +260,28 @@ export class PaymentController {
   ) {
     body.receiptFile = files.receiptFile?.[0];
     return this.paymentService.updatePaymentStatus(paymentId, body);
+  }
+
+  /**
+   * O comprovante de um pagamento. O arquivo é privado no bucket: só sai por
+   * aqui, para quem cuida dos pagamentos do evento (o `EventTenantGuard`
+   * acha o evento pelo `:paymentId`).
+   */
+  @ApiOperation({ summary: 'Comprovante do pagamento' })
+  @Roles(...ADMIN_AREA_ROLES)
+  @AceitaTesoureiroDoEvento()
+  @Get('payments/:paymentId/receipt')
+  async receipt(
+    @Param('paymentId') paymentId: string,
+    @Res() res: Response,
+  ) {
+    const { conteudo, contentType } =
+      await this.paymentService.comprovante(paymentId);
+    res.set({
+      'Content-Type': contentType,
+      'Cache-Control': 'private, no-store',
+    });
+    res.send(conteudo);
   }
 
   // ===============================

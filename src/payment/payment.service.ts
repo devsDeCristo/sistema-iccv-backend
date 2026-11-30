@@ -50,7 +50,7 @@ import {
 import { randomUUID } from 'crypto';
 import { UpdatePaymentStatusDto } from './dto/update-payment-status.dto';
 import { ListPaymentLogsDto } from './dto/list-payment-logs.dto';
-import { uploadImageFirebase } from 'src/utils/uploadImgFirebase';
+import { baixarDoBucket, salvarNoBucket } from 'src/oportunidades/bucket';
 import {
   STATUS_QUE_LIBERAM_ESTOQUE,
   emTransacaoSerializavel,
@@ -84,6 +84,34 @@ function ehLancamentoManual(anterior: PaymentStatus, novo?: PaymentStatus) {
 /** Ver `PaymentService.conferirPix`: uma pergunta ao gateway a cada 15 s */
 const INTERVALO_DA_CONFERENCIA = 15 * 1000;
 const ultimaConferenciaDoPix = new Map<string, number>();
+
+/**
+ * O que a tela de pagamentos lê do payload: o código da transação e o
+ * comprovante. O resto é o corpo que o gateway mandou (nome, documento,
+ * telefone e endereço do pagador, dados do cartão), e não sai.
+ */
+const CHAVES_DO_PAYLOAD_NA_TELA = [
+  'codeTransaction',
+  'comprovanteFilePath',
+  'comprovanteFileUrl',
+  'comprovanteFileType',
+] as const;
+
+function payloadParaATela(payload: unknown) {
+  if (!payload || typeof payload !== 'object') return payload ?? null;
+  const origem = payload as Record<string, unknown>;
+  return Object.fromEntries(
+    CHAVES_DO_PAYLOAD_NA_TELA.filter((chave) => chave in origem).map(
+      (chave) => [chave, origem[chave]],
+    ),
+  );
+}
+
+/** O caminho do arquivo numa url `.../o/<caminho>?alt=media` do Storage */
+function caminhoDaUrlDoBucket(url?: string | null) {
+  const trecho = url?.match(/\/o\/([^?]+)/)?.[1];
+  return trecho ? decodeURIComponent(trecho) : undefined;
+}
 
 /**
  * DDD + número, só dígitos, ou `null` se não fecha um telefone brasileiro.
@@ -987,7 +1015,11 @@ export class PaymentService {
         link: linkPay,
       };
     } catch (error) {
-      console.log(error);
+      // só a mensagem: o objeto do erro carrega o corpo do gateway e os
+      // argumentos do Prisma, com os dados de quem paga
+      this.logger.error(
+        `Falha ao criar o checkout: ${(error as Error)?.message}`,
+      );
       throw error;
     }
   }
@@ -1188,6 +1220,36 @@ export class PaymentService {
     };
   }
 
+  /**
+   * O comprovante de um pagamento, lido do bucket pela API. Quem pode ver já
+   * foi conferido na rota (tesouraria, admin e tesoureiro ou admin do evento,
+   * pela igreja do evento do pagamento).
+   *
+   * O caminho vem de `comprovanteFilePath`. Os comprovantes de antes de
+   * 30/11/2026 só têm a url pública: o caminho sai dela, e só se for de
+   * comprovante — o payload não escolhe que arquivo do bucket ler.
+   */
+  async comprovante(paymentId: string) {
+    const pagamento = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+      select: { payload: true },
+    });
+    const payload = (pagamento?.payload ?? {}) as Record<string, any>;
+    const caminho: string | undefined =
+      payload.comprovanteFilePath ??
+      caminhoDaUrlDoBucket(payload.comprovanteFileUrl);
+
+    if (!caminho || !/^events\/[^/]+\/payments\/receipt-/.test(caminho)) {
+      throw new NotFoundException('Comprovante não encontrado');
+    }
+
+    return {
+      conteudo: await baixarDoBucket(caminho),
+      contentType:
+        (payload.comprovanteFileType as string) || 'application/octet-stream',
+    };
+  }
+
   async updatePaymentWebhook(
     referenceId: string,
     status: PaymentStatus,
@@ -1268,7 +1330,9 @@ export class PaymentService {
       );
       return { message: 'Webhook de pagamento atualizado com sucesso' };
     } catch (error) {
-      console.log('Erro ao atualizar webhook de pagamento:', error);
+      this.logger.error(
+        `Erro ao atualizar webhook de pagamento: ${(error as Error)?.message}`,
+      );
     }
   }
   async updatePaymentCheckoutWebhook(
@@ -1291,7 +1355,9 @@ export class PaymentService {
       });
       return { message: 'Webhook de checkout atualizado com sucesso' };
     } catch (error) {
-      console.log('Erro ao atualizar webhook de checkout:', error);
+      this.logger.error(
+        `Erro ao atualizar webhook de checkout: ${(error as Error)?.message}`,
+      );
     }
   }
 
@@ -1328,7 +1394,7 @@ export class PaymentService {
     // compra avulsa de produto não tem inscrição: o evento vem do pagamento
     const eventId =
       payment.eventUserRole?.eventOnUsers?.event?.id ?? payment.eventId;
-    let url: string | undefined;
+    let caminho: string | undefined;
     let fileType: string | undefined;
     if (payload.receiptFile) {
       // O front filtra, mas o `accept` do input não é garantia nenhuma — já
@@ -1340,14 +1406,12 @@ export class PaymentService {
         );
       }
       fileType = payload.receiptFile.mimetype;
-      url = (
-        await uploadImageFirebase(
-          payload.receiptFile,
-          `events/${eventId}/payments/receipt-${
-            paymentId
-          }-${Date.now()}`,
-        )
-      ).url;
+      // Arquivo privado, sem URL pública: o comprovante tem nome, banco e
+      // valor de quem pagou. Quem lê é a API (`comprovante`), depois de
+      // conferir quem pede — como o currículo. Até 30/11/2026 ia por
+      // `uploadImageFirebase`, com link aberto a qualquer pessoa.
+      caminho = `events/${eventId}/payments/receipt-${paymentId}-${Date.now()}`;
+      await salvarNoBucket(caminho, payload.receiptFile.buffer, fileType);
     }
 
     // tirar do cancelado ou do estornado devolve os produtos à compra: a
@@ -1392,8 +1456,10 @@ export class PaymentService {
             // já enviado em qualquer edição posterior (o reembolso, por ex.).
             // o tipo fica salvo para o front saber renderizar sem chutar: a url
             // gerada no upload não tem extensão
-            ...(url && {
-              comprovanteFileUrl: url,
+            // o caminho substitui a url pública antiga, que deixa de existir
+            ...(caminho && {
+              comprovanteFilePath: caminho,
+              comprovanteFileUrl: undefined,
               comprovanteFileType: fileType,
             }),
           },
@@ -1673,6 +1739,9 @@ export class PaymentService {
 
       return {
         ...linha,
+        ...('payload' in linha && {
+          payload: payloadParaATela((linha as { payload?: unknown }).payload),
+        }),
         paidBy: baixa
           ? {
               id: baixa.actorId!,

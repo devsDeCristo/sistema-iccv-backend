@@ -259,3 +259,12 @@ por quem chama).
 ## Testes
 
 Não há `*.spec.ts` em `src/news` nem `src/whatsapp` no momento.
+
+## Sessão cifrada (30/11/2026)
+
+A sessão do WhatsApp (`whatsapp-auth.store.ts`) vai cifrada para o banco, no
+mesmo cofre das credenciais de gateway (`PAYMENT_CREDENTIALS_KEY`, contexto
+`whatsapp:<igreja>:<chave>`). Em claro, um dump ou backup do banco tomava o
+número da igreja. As linhas antigas, em claro, continuam legíveis e são
+cifradas na primeira leitura, sem precisar parear de novo. Sem a chave
+(ambiente local), grava em claro. Teste em `sessao-cifrada.spec.ts`.

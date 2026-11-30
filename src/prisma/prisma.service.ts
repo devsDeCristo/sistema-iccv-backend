@@ -15,7 +15,17 @@ import { randomUUID } from 'crypto';
  * segunda tabela.
  */
 const REDACTED_FIELDS: Record<string, string[]> = {
-  User: ['password'],
+  /**
+   * Saúde e religião (LGPD, art. 11): revogar o consentimento apaga os dados,
+   * e uma cópia eterna em `logs` desfazia isso. O log guarda que mudou, sem o
+   * valor. O dízimo fica de fora pelo mesmo motivo: revela vínculo religioso.
+   */
+  User: ['password', 'religion', 'diabetes', 'hypertensive', 'titheAmount'],
+  /**
+   * O payload do gateway traz nome, documento, telefone e endereço de quem
+   * pagou (e o comprovante): o log guarda o status, não o pagador.
+   */
+  Payment: ['payload'],
   UserToken: ['codeHash', 'ticketHash'],
   /**
    * A credencial de cobrança fica cifrada no banco justamente para não estar

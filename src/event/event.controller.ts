@@ -202,8 +202,8 @@ export class EventController {
   @ApiOperation({ summary: 'Get users by event' })
   @Roles(...ADMIN_AREA_ROLES)
   @Get(':idEvent/users')
-  async findUsers(@Param('idEvent') idEvent: string) {
-    return this.eventService.findUsers(idEvent);
+  async findUsers(@Param('idEvent') idEvent: string, @Req() req: any) {
+    return this.eventService.findUsers(idEvent, req.user?.userId);
   }
 
   @ApiOperation({ summary: 'Remove user to event' })

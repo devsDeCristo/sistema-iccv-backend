@@ -78,3 +78,16 @@ esperou na fila com o Node ocupado, ou um preflight lento.
 - **Custo:** um histograma nativo do Node, um timer por minuto, que não segura o processo aberto (`unref`), e a leitura de três arquivos pequenos do cgroup por minuto.
 
 Arquivos: `src/common/monitor-do-processo.ts` (e o `.spec.ts`), iniciado no começo do `bootstrap` em `src/main.ts`.
+
+## Endurecimento do servidor (30/11/2026)
+
+- **Swagger:** sem `SWAGGER_USERNAME` e `SWAGGER_PASSWORD`, `/api` responde
+  404. Antes valia `admin` / `!password@`, escritos no código, e a produção
+  rodava sem as variáveis: o mapa da API ficava aberto.
+- **CORS:** em produção, só `URL_FRONTEND` e as origens de `CORS_ORIGINS`
+  (`origensPermitidas`, `src/common/origens.ts`), na API e no socket do
+  check-in. Sem credenciais de navegador: o token vai no cabeçalho.
+- **Cabeçalhos:** `X-Content-Type-Options`, `X-Frame-Options`,
+  `Referrer-Policy` e `Strict-Transport-Security`; sem `X-Powered-By`.
+- **Planilhas fora do repositório:** `*.xlsx`, `*.xls` e `*.csv` no
+  `.gitignore`. Uma planilha de dízimos tinha sido commitada.

@@ -80,3 +80,38 @@ export function aplicarConsentimento(
 
   return consentidoEm ? recebidos : {};
 }
+
+/**
+ * Campos da conta que nenhuma lista devolve: segredo, datas de controle e o
+ * valor do dízimo (que só a tesouraria da igreja lê, na tela dela).
+ */
+export const CAMPOS_DA_CONTA = [
+  'password',
+  'passwordChangedAt',
+  'sensitiveConsentAt',
+  'titheAmount',
+  'block',
+] as const;
+
+/**
+ * O que é da ficha de cuidado (saúde, religião, quem chamar numa emergência,
+ * observações, o responsável do menor): só para quem administra o evento ou a
+ * pessoa. A tesouraria cuida de pagamento e não recebe nada disso.
+ */
+export const CAMPOS_DA_FICHA = [
+  ...CAMPOS_SENSIVEIS,
+  'emergencyContact',
+  'notes',
+  'guardianName',
+] as const;
+
+/** A pessoa sem os campos da conta e, se `comFicha` for falso, sem a ficha */
+export function paraLista<T extends Record<string, unknown>>(
+  pessoa: T,
+  comFicha: boolean,
+): T {
+  const copia: Record<string, unknown> = { ...pessoa };
+  for (const campo of CAMPOS_DA_CONTA) delete copia[campo];
+  if (!comFicha) for (const campo of CAMPOS_DA_FICHA) delete copia[campo];
+  return copia as T;
+}

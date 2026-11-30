@@ -1,0 +1,44 @@
+rules_version = '2';
+
+// Regras do Firebase Storage do bucket do sistema (igrejadecristo-daed7.appspot.com).
+// Publicar no console do Firebase (Storage › Regras) ou com `firebase deploy
+// --only storage`. Publicar só depois do deploy da API e do front que servem o
+// comprovante pela API (30/11/2026): antes disso, o painel ainda abre o
+// comprovante pela url pública e deixaria de mostrá-lo.
+//
+// A API usa o Admin SDK, que não passa por estas regras: ela continua lendo e
+// gravando tudo. Estas regras valem para quem chega direto no bucket.
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Fechado por padrão: ninguém lista, lê ou grava. Até 30/11/2026 o bucket
+    // era aberto: qualquer pessoa listava e baixava comprovantes de pagamento
+    // e currículos.
+    match /{caminho=**} {
+      allow read, write: if false;
+    }
+
+    // As imagens que o site mostra direto: abrir uma pelo caminho exato
+    // (`get`), nunca listar a pasta (`list`).
+    match /events/{eventId}/logo/{arquivo} {
+      allow get: if true;
+    }
+    match /events/{eventId}/cover/{arquivo} {
+      allow get: if true;
+    }
+    match /news/{noticiaId}/{arquivo} {
+      allow get: if true;
+    }
+    // a imagem da vaga; os currículos ficam em `curriculos/`, um nível abaixo,
+    // e caem na regra fechada
+    match /oportunidades/{vagaId}/{arquivo} {
+      allow get: if arquivo.matches('imagem-.*');
+    }
+    match /users/{userId}/{arquivo} {
+      allow get: if true;
+    }
+    // fotos de perfil antigas, gravadas na raiz com o nome do arquivo
+    match /{arquivo} {
+      allow get: if true;
+    }
+  }
+}
