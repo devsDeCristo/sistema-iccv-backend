@@ -28,6 +28,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       ip: req.ip,
       userAgent: req.headers?.['user-agent'],
       pagina: req.headers?.['x-pagina'],
+      inativo: req.headers?.['x-inativo'],
     });
 
     // `role` é só uma pista vinda do token (pode estar defasada por até 24h — o

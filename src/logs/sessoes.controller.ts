@@ -10,7 +10,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsString } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  Equals,
+  IsArray,
+  IsString,
+} from 'class-validator';
 import { JwtAuthGuard } from 'src/decorators/auth.guard';
 import { RolesGuard } from 'src/decorators/roles.guard';
 import { Roles } from 'src/decorators/roles.decorator';
@@ -23,6 +29,16 @@ class EncerrarSessoesDto {
   @ArrayMaxSize(200)
   @IsString({ each: true })
   ids: string[];
+}
+
+/** A palavra que o painel pede para digitar: chamada solta não derruba ninguém */
+export const PALAVRA_DO_PANICO = 'ENCERRAR';
+
+class EncerrarTodasDto {
+  @Equals(PALAVRA_DO_PANICO, {
+    message: `Digite ${PALAVRA_DO_PANICO} para confirmar`,
+  })
+  confirmacao: string;
 }
 
 @ApiTags('sessions')
@@ -45,6 +61,14 @@ export class SessoesController {
   @Post('end')
   encerrar(@Body() dto: EncerrarSessoesDto, @Req() req: any) {
     return this.sessoes.encerrar([...new Set(dto.ids)], req.user);
+  }
+
+  @ApiOperation({
+    summary: 'Pânico: encerra todas as sessões em uso, menos a de quem pede',
+  })
+  @Post('end-all')
+  encerrarTodas(@Body() dto: EncerrarTodasDto, @Req() req: any) {
+    return this.sessoes.encerrarTodas(req.user);
   }
 
   @ApiOperation({ summary: 'Encerra todas as sessões de uma pessoa' })

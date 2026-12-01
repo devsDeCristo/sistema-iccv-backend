@@ -1,7 +1,7 @@
 # Sessões e controle de acesso
 
 Cada login abre uma sessão: o aparelho/navegador que entrou, do login até o
-logout, o fim do token (24h) ou alguém encerrar. Com isso a API sabe quem está
+logout, 2h sem uso, o fim do token (24h) ou alguém encerrar. Com isso a API sabe quem está
 usando o sistema agora, de onde e com que aparelho, e consegue derrubar um
 aparelho só (ou todos de uma pessoa) sem esperar o token vencer.
 
@@ -19,7 +19,7 @@ Tela: `ic-front`, `docs/controle-de-acesso.md`.
 | --- | --- |
 | `id` | vai no JWT como `sid` |
 | `method` | `PASSWORD`, `GOOGLE` ou `SIGNUP` (o cadastro já devolve a pessoa logada) |
-| `createdAt`, `expiresAt` | o login e o fim do token (24h, sem renovação) |
+| `createdAt`, `expiresAt` | o login e o vencimento: último uso + 2h, sem passar das 24h do token (ver "Inatividade") |
 | `lastSeenAt` | último uso, gravado no máximo uma vez por minuto |
 | `ip`, `userAgent` | de onde entrou |
 | `lastIp`, `lastUserAgent` | por onde está sendo usada agora |
@@ -82,6 +82,37 @@ pessoa entra de novo uma vez.
 - A sala do check-in (`CheckinGateway.handleConnection`) confere a sessão do
   mesmo jeito: token de sessão encerrada não abre o socket.
 
+### Inatividade (`INATIVIDADE_MS`, 2h)
+
+Em uso, a sessão dura as 24h do token. Parada por 2h, vence e a pessoa entra
+de novo.
+
+- **`expiresAt` anda com o uso:** é o último uso + 2h, nunca além de
+  `createdAt` + 24h. O login grava agora + 2h. Assim "sessão aberta" continua
+  sendo `endedAt` nulo e `expiresAt` no futuro, e a sessão parada some do
+  painel e vira "expirada" no histórico sozinha, sem cron.
+- **Uso é a pessoa mexer na tela, não a requisição:** o site consulta as
+  notificações a cada minuto em toda tela, e isso seguraria a sessão para
+  sempre. Por isso o site manda em todo pedido `X-Inativo`, os segundos desde
+  o último toque, tecla, rolagem ou movimento do mouse naquela aba. O
+  servidor considera o uso em `agora - X-Inativo`. Sem o cabeçalho (app,
+  sockets, front antigo), a própria requisição conta como uso.
+- **Várias abas:** vale o uso mais recente que qualquer aba informou; a aba
+  parada não puxa o vencimento para trás. Vencida, nenhum pedido a revive.
+- **Escrita:** o vencimento vai ao banco quando anda um minuto ou mais (junto
+  com o "último acesso"), então o banco fica no máximo um minuto atrás do uso.
+  A conferência do vencimento é pela memória do processo; o `updateMany` da
+  reconferência confere só `endedAt`, porque o `expiresAt` gravado pode estar
+  esse minuto atrás e derrubaria quem voltou a mexer no fim das 2h.
+- **Resposta:** `401` com `{ code: 'SESSAO_ENCERRADA', motivo: 'INATIVIDADE' }`.
+  `INATIVIDADE` não é um `SessionEndReason`: a sessão vencida não ganha
+  `endedAt`, como a que chega às 24h. O motivo é deduzido de `expiresAt` antes
+  de `createdAt` + 24h. Nas 24h, `motivo` é `null`.
+- **Limite:** o cabeçalho vem do navegador; quem forjar `X-Inativo: 0` mantém
+  a própria sessão viva, o mesmo que conseguiria mexendo o mouse.
+  Com mais de uma réplica da API, cada uma vê o uso que passou por ela e a que
+  escrever por último no banco vence; sem efeito hoje (uma réplica).
+
 ## Presença em tempo real (`src/auth/presenca.ts`, `presenca.gateway.ts`)
 
 Como no monitor do MW: cada aba logada do site abre um socket no namespace
@@ -98,8 +129,14 @@ online é ter feito requisição nos últimos 2 minutos.
   seguir conectado com a sessão já vencida.
 - **`monitor:entrar`:** a tela do painel entra na sala do monitor (só o dev,
   lido do banco) e recebe `sessoes:mudou` a cada aba que abre, fecha ou troca
-  de tela, e a cada sessão encerrada. O aviso não leva dados: a tela busca de
-  novo pela rota REST.
+  de tela, a cada login (`abrirSessao`), tentativa de login gravada
+  (`registrarTentativa`, alimenta os alertas), sessão encerrada e sessão
+  vencida por inatividade. O aviso não leva dados: a tela busca de novo pela
+  rota REST. O painel não consulta a API sozinho: só busca nesses avisos e
+  quando o socket reconecta.
+  O que muda só com o tempo não gera aviso: "online" do app (2 min), "em uso"
+  (15 min) e a sessão que vence sem fazer outra requisição. Esses estados
+  aparecem na próxima busca, que vem com o próximo aviso de qualquer pessoa.
 - **Encerrar** desconecta na hora as abas das sessões encerradas
   (`derrubarAbas`); o front então confere a sessão pela API e cai no login.
 - **Painel:** `GET /sessions` lê as abas abertas (`fetchSockets`, memória do
@@ -126,12 +163,21 @@ online é ter feito requisição nos últimos 2 minutos.
 | --- | --- | --- |
 | `POST /auth/logout` (Sair no site e no app) | só a sessão deste aparelho | `LOGOUT` |
 | Painel de sessões | as escolhidas, ou todas de uma pessoa | `ADMIN` |
+| Pânico no painel (`POST /sessions/end-all`) | toda sessão em uso, de todo mundo, menos a de quem pede | `ADMIN` |
 | Bloqueio de conta (`PUT /users/:id/block`) | todas da pessoa | `BLOCKED` |
 | Redefinição de senha (Esqueci a senha) | todas da pessoa | `PASSWORD_CHANGED` |
 | Troca de senha pelo perfil | todas, menos a de quem trocou | `PASSWORD_CHANGED` |
 
 Encerrar não bloqueia: a pessoa entra de novo com a senha. Para impedir, é o
 bloqueio de conta (`docs/autenticacao.md`).
+
+**Pânico** (`todas: true`): só as sessões em uso (`endedAt` nulo e
+`expiresAt` no futuro). As vencidas também têm `endedAt` nulo e ficam um ano
+na tabela. Sem esse recorte, o pânico as marcaria como encerradas pelo painel
+e reescreveria o histórico desse ano. A rota exige
+`{ confirmacao: 'ENCERRAR' }` (`PALAVRA_DO_PANICO`, `@Equals`): é a mesma
+palavra que o painel pede para digitar, e uma chamada solta não derruba
+ninguém.
 
 ## Painel (`src/logs/sessoes.controller.ts`, `sessoes.service.ts`)
 
@@ -144,6 +190,7 @@ segurança.
 | `GET` | `/sessions` | sessões abertas agrupadas por pessoa, com as abas abertas, resumo e alertas |
 | `POST` | `/sessions/end` | `{ ids: [] }` (1 a 200): encerra essas sessões. A de quem pede nunca entra (`400`: use Sair) |
 | `DELETE` | `/sessions/users/:userId` | encerra todas da pessoa; para quem pede, as outras dele |
+| `POST` | `/sessions/end-all` | `{ confirmacao: 'ENCERRAR' }`: pânico, encerra toda sessão em uso menos a de quem pede (`400` sem a palavra) |
 | `GET` | `/sessions/:id/history` | uma sessão só: aparelho, como entrou e terminou, telas abertas nela e as ações da pessoa entre o login e o fim |
 | `GET` | `/sessions/users/:userId/timeline` | linha do tempo (`de`, `ate` ISO; `tipos=acessos,paginas,acoes`) |
 

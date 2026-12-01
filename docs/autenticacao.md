@@ -18,6 +18,8 @@ e `docs/perfil.md` (troca de senha).
 - **Sessão:** todo login (senha, Google e cadastro) abre uma `UserSession`, e
   o `JwtStrategy` confere em toda requisição se ela continua aberta. Token sem
   `sid`, ou de sessão encerrada, responde `401` com `code: 'SESSAO_ENCERRADA'`.
+  Depois de 2h sem uso a sessão vence (`motivo: 'INATIVIDADE'`), mesmo com o
+  token dentro das 24h.
   Detalhes, painel e alertas em [sessoes.md](sessoes.md).
 - **Sair:** `POST /auth/logout` (autenticado, `204`) encerra só a sessão deste
   aparelho.

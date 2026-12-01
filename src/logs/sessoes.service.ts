@@ -475,6 +475,18 @@ export class SessoesService {
     return { encerradas };
   }
 
+  /** Pânico: toda sessão em uso no sistema, menos a de quem pede */
+  async encerrarTodas(quemPede: { userId: string; sid: string }) {
+    const encerradas = await encerrarSessoes(
+      this.prisma,
+      { todas: true, exceto: quemPede.sid },
+      SessionEndReason.ADMIN,
+      quemPede.userId,
+    );
+    this.emCache = null;
+    return { encerradas };
+  }
+
   /** Todas as sessões de uma pessoa; para quem pede, as outras dele */
   async encerrarDaPessoa(
     userId: string,

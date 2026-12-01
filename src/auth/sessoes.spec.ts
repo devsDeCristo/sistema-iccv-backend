@@ -3,6 +3,7 @@ import {
   conferirSessao,
   encerrarSessoes,
   esquecerSessoes,
+  INATIVIDADE_MS,
   paginaValida,
   RECONFERIR_MS,
 } from './sessoes';
@@ -23,6 +24,7 @@ function banco(linha: Record<string, any>) {
         if (db.linha.endedAt && !data.endedAt) return { count: 0 };
         db.escritas.push(data);
         if (data.endedAt) Object.assign(db.linha, data);
+        if (data.expiresAt) db.linha.expiresAt = data.expiresAt;
         return { count: 1 };
       }),
       update: jest.fn(async () => ({})),
@@ -33,9 +35,11 @@ function banco(linha: Record<string, any>) {
 
 const aberta = () => ({
   userId: 'u1',
+  createdAt: new Date(),
   endedAt: null,
   endReason: null,
-  expiresAt: new Date(Date.now() + 3_600_000),
+  // como sai do login: 2h de inatividade pela frente
+  expiresAt: new Date(Date.now() + INATIVIDADE_MS),
   ips: ['1.1.1.1'],
   userAgents: ['UA'],
   lastIp: '1.1.1.1',
@@ -118,6 +122,32 @@ describe('sessões', () => {
     });
   });
 
+  it('pânico: só as sessões em uso, e nunca a de quem pede', async () => {
+    const db = banco(aberta());
+    // a única aberta é a de quem pede: nada cai
+    expect(
+      await encerrarSessoes(
+        db as any,
+        { todas: true, exceto: 's1' },
+        SessionEndReason.ADMIN,
+        'dev',
+      ),
+    ).toBe(0);
+    const { where } = (db.userSession.findMany as jest.Mock).mock.calls[0][0];
+    expect(where).toMatchObject({
+      endedAt: null,
+      expiresAt: { gt: expect.any(Date) },
+    });
+    expect(
+      await encerrarSessoes(
+        db as any,
+        { todas: true, exceto: 'outra' },
+        SessionEndReason.ADMIN,
+        'dev',
+      ),
+    ).toBe(1);
+  });
+
   it('troca de senha mantém a sessão de quem trocou', async () => {
     const db = banco(aberta());
     const n = await encerrarSessoes(
@@ -151,5 +181,121 @@ describe('sessões — corrida com o encerramento', () => {
     await expect(conferirSessao(db as any, 's1', 'u1', ctx)).rejects.toMatchObject({ status: 401 });
     // e as seguintes também não passam pela memória
     await expect(conferirSessao(db as any, 's1', 'u1', ctx)).rejects.toMatchObject({ status: 401 });
+  });
+
+  describe('inatividade', () => {
+    const MIN = 60_000;
+    const recemAberta = (t: number) => ({
+      ...aberta(),
+      createdAt: new Date(t),
+      expiresAt: new Date(t + INATIVIDADE_MS),
+    });
+    const inativa = {
+      response: { code: 'SESSAO_ENCERRADA', motivo: 'INATIVIDADE' },
+    };
+
+    it('requisição automática, sem ninguém mexer na tela, não segura a sessão', async () => {
+      const t = Date.now();
+      const db = banco(recemAberta(t));
+      await conferirSessao(db as any, 's1', 'u1', ctx, t);
+      // as notificações a cada minuto, com a tela parada desde o login
+      for (let m = 1; m < 120; m += 1) {
+        await conferirSessao(
+          db as any,
+          's1',
+          'u1',
+          { ...ctx, inativo: String(m * 60) },
+          t + m * MIN,
+        );
+      }
+      await expect(
+        conferirSessao(
+          db as any,
+          's1',
+          'u1',
+          { ...ctx, inativo: '7200' },
+          t + 120 * MIN,
+        ),
+      ).rejects.toMatchObject(inativa);
+      // voltar a mexer depois das 2h não ressuscita
+      await expect(
+        conferirSessao(
+          db as any,
+          's1',
+          'u1',
+          { ...ctx, inativo: '0' },
+          t + 121 * MIN,
+        ),
+      ).rejects.toMatchObject(inativa);
+    });
+
+    it('mexer na tela empurra o vencimento, e o banco recebe no minuto', async () => {
+      const t = Date.now();
+      const db = banco(recemAberta(t));
+      await conferirSessao(db as any, 's1', 'u1', ctx, t);
+      await conferirSessao(
+        db as any,
+        's1',
+        'u1',
+        { ...ctx, inativo: '0' },
+        t + 100 * MIN,
+      );
+      expect(db.escritas.at(-1).expiresAt).toEqual(
+        new Date(t + 100 * MIN + INATIVIDADE_MS),
+      );
+      // outra aba, parada há muito, não puxa o vencimento para trás
+      await conferirSessao(
+        db as any,
+        's1',
+        'u1',
+        { ...ctx, inativo: '9999' },
+        t + 150 * MIN,
+      );
+      await conferirSessao(db as any, 's1', 'u1', ctx, t + 219 * MIN);
+    });
+
+    it('sem o cabeçalho (app, socket), a requisição conta como uso', async () => {
+      const t = Date.now();
+      const db = banco(recemAberta(t));
+      for (let m = 0; m <= 180; m += 30) {
+        await conferirSessao(db as any, 's1', 'u1', ctx, t + m * MIN);
+      }
+    });
+
+    it('o uso não passa das 24h do token', async () => {
+      const t = Date.now();
+      const db = banco(recemAberta(t));
+      for (let h = 0; h < 24; h += 1) {
+        await conferirSessao(
+          db as any,
+          's1',
+          'u1',
+          { ...ctx, inativo: '0' },
+          t + h * 60 * MIN,
+        );
+      }
+      await expect(
+        conferirSessao(
+          db as any,
+          's1',
+          'u1',
+          { ...ctx, inativo: '0' },
+          t + 24 * 60 * MIN,
+        ),
+      ).rejects.toMatchObject({
+        response: { code: 'SESSAO_ENCERRADA', motivo: null },
+      });
+    });
+
+    it('vencida no banco (outro processo, ou fora da memória) cai com o motivo', async () => {
+      const t = Date.now();
+      const db = banco({
+        ...recemAberta(t - 3 * 60 * MIN),
+        expiresAt: new Date(t - MIN),
+      });
+      await expect(
+        conferirSessao(db as any, 's1', 'u1', ctx, t),
+      ).rejects.toMatchObject(inativa);
+    });
   });
 });

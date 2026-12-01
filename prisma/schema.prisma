@@ -400,7 +400,7 @@ model UserSession {
   user          User              @relation("UserSessions", fields: [userId], references: [id], onDelete: Cascade)
   method        LoginMethod
   createdAt     DateTime          @default(now())
-  /// O mesmo `exp` do token: sem renovação, a sessão não passa disso
+  /// Último uso + 2h de inatividade, sem passar do `exp` do token (login + 24h)
   expiresAt     DateTime
   /// Gravado no máximo uma vez por minuto por sessão (`conferirSessao`)
   lastSeenAt    DateTime          @default(now())

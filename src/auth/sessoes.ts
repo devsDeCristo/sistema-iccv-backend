@@ -1,7 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { LoginMethod, PrismaClient, SessionEndReason } from '@prisma/client';
 import { contaBloqueadaNaSessao } from './bloqueio';
-import { derrubarAbas } from './presenca';
+import { avisarMonitor, derrubarAbas } from './presenca';
 import { requestContext } from 'src/context/request.context';
 
 /**
@@ -14,6 +14,13 @@ import { requestContext } from 'src/context/request.context';
  * essa ida é a mesma escrita que marca o último acesso. Encerrar neste
  * processo vale na hora; se a API rodar com mais de uma réplica, a outra
  * percebe em até `RECONFERIR_MS`.
+ *
+ * Inatividade: `expiresAt` anda junto com o uso — é o último uso mais
+ * `INATIVIDADE_MS`, sem passar das 24h do token. Duas horas sem mexer na tela
+ * e a sessão vence. Uso é a pessoa mexer, não a requisição: o site consulta as
+ * notificações sozinho a cada minuto, então manda no cabeçalho `X-Inativo` há
+ * quantos segundos ninguém toca na tela. Sem o cabeçalho (app, socket), a
+ * própria requisição conta como uso.
  */
 
 type Banco = Pick<PrismaClient, 'userSession'>;
@@ -21,6 +28,7 @@ type BancoComLog = Pick<PrismaClient, 'userSession' | 'log'>;
 
 /** Igual ao `expiresIn` do `JwtModule`: a sessão não passa do token */
 export const DURACAO_SESSAO_MS = 24 * 60 * 60 * 1000;
+export const INATIVIDADE_MS = 2 * 60 * 60 * 1000;
 export const RECONFERIR_MS = 60 * 1000;
 const TETO_IPS = 20;
 const TETO_USER_AGENTS = 10;
@@ -30,7 +38,12 @@ export type ContextoDaSessao = {
   userAgent?: string | null;
   /** a tela do site em que a requisição nasceu (cabeçalho `X-Pagina`) */
   pagina?: string | null;
+  /** segundos desde a última vez que a pessoa mexeu na tela (`X-Inativo`) */
+  inativo?: string | string[] | null;
 };
+
+/** Não é um `SessionEndReason`: a sessão vencida por inatividade não tem fim gravado */
+type Motivo = SessionEndReason | 'INATIVIDADE';
 
 type Viva = {
   userId: string;
@@ -40,6 +53,12 @@ type Viva = {
   lastUserAgent: string | null;
   lastPath: string | null;
   conferidaEm: number;
+  /** login + 24h: a inatividade nunca empurra a sessão além disso */
+  fimDoToken: number;
+  /** quando vence, pelo uso que este processo já viu */
+  expiraEm: number;
+  /** o `expiresAt` que está no banco */
+  expiraGravada: number;
 };
 
 const vivas = new Map<string, Viva>();
@@ -58,6 +77,14 @@ export const foiEncerrada = (sid: string) => encerradasAqui.has(sid);
 
 /** o cabeçalho vem de fora: cortado para não virar texto sem teto no banco */
 const ua = (texto?: string | null) => texto?.slice(0, 255) || null;
+
+/** Quando a pessoa mexeu na tela pela última vez. Sem o número, agora. */
+function ultimoUso(inativo: ContextoDaSessao['inativo'], agora: number) {
+  const segundos = Number(Array.isArray(inativo) ? inativo[0] : inativo);
+  return Number.isFinite(segundos) && segundos > 0
+    ? agora - segundos * 1000
+    : agora;
+}
 
 /** Só o caminho, sem query, com teto. Fora do formato, nada. */
 export function paginaValida(texto?: string | string[] | null) {
@@ -79,7 +106,7 @@ export async function abrirSessao(
     data: {
       userId,
       method,
-      expiresAt: new Date(Date.now() + DURACAO_SESSAO_MS),
+      expiresAt: new Date(Date.now() + INATIVIDADE_MS),
       ip,
       userAgent,
       lastIp: ip,
@@ -89,6 +116,8 @@ export async function abrirSessao(
     },
     select: { id: true },
   });
+  // o painel de sessões não consulta sozinho: sessão nova chega pelo socket
+  avisarMonitor();
   await assumirARequisicao(db, sessao.id, userId);
   return sessao.id;
 }
@@ -112,13 +141,19 @@ async function assumirARequisicao(db: BancoComLog, sid: string, userId: string) 
 }
 
 /** Por que a sessão caiu, no corpo do 401 — o front explica no login */
-function sessaoEncerrada(motivo: SessionEndReason | null) {
+function sessaoEncerrada(motivo: Motivo | null) {
   if (motivo === SessionEndReason.BLOCKED) return contaBloqueadaNaSessao();
   return new UnauthorizedException({
     message: 'Sua sessão foi encerrada. Entre novamente.',
     code: 'SESSAO_ENCERRADA',
     motivo,
   });
+}
+
+/** Venceu antes das 24h: foi a inatividade. O painel tira da lista. */
+function vencida(expiraEm: number, fimDoToken: number) {
+  avisarMonitor();
+  return sessaoEncerrada(expiraEm < fimDoToken ? 'INATIVIDADE' : null);
 }
 
 async function recusar(db: Banco, sid: string) {
@@ -150,6 +185,7 @@ export async function conferirSessao(
       where: { id: sid },
       select: {
         userId: true,
+        createdAt: true,
         endedAt: true,
         endReason: true,
         expiresAt: true,
@@ -161,9 +197,10 @@ export async function conferirSessao(
       },
     });
     if (!linha || linha.userId !== userId) throw sessaoEncerrada(null);
-    if (linha.endedAt || linha.expiresAt.getTime() <= agora) {
-      throw sessaoEncerrada(linha.endReason);
-    }
+    const fimDoToken = linha.createdAt.getTime() + DURACAO_SESSAO_MS;
+    const expiraEm = linha.expiresAt.getTime();
+    if (linha.endedAt) throw sessaoEncerrada(linha.endReason);
+    if (expiraEm <= agora) throw vencida(expiraEm, fimDoToken);
     // encerrada enquanto o banco respondia: a leitura já nasceu velha
     if (encerradasAqui.has(sid)) throw await recusar(db, sid);
     viva = {
@@ -175,11 +212,26 @@ export async function conferirSessao(
       lastPath: linha.lastPath,
       // acabou de ler: a escrita abaixo só acontece se algo mudou
       conferidaEm: agora,
+      fimDoToken,
+      expiraEm,
+      expiraGravada: expiraEm,
     };
     vivas.set(sid, viva);
   }
 
   if (viva.userId !== userId) throw sessaoEncerrada(null);
+  if (viva.expiraEm <= agora) {
+    vivas.delete(sid);
+    throw vencida(viva.expiraEm, viva.fimDoToken);
+  }
+  // várias abas, a mesma sessão: vale o uso mais recente que qualquer uma viu
+  viva.expiraEm = Math.max(
+    viva.expiraEm,
+    Math.min(
+      viva.fimDoToken,
+      ultimoUso(contexto.inativo, agora) + INATIVIDADE_MS,
+    ),
+  );
 
   const ip = contexto.ip || null;
   const userAgent = ua(contexto.userAgent);
@@ -204,14 +256,25 @@ export async function conferirSessao(
     data.lastUserAgent = userAgent;
   }
 
+  // o vencimento vai ao banco quando anda um minuto: no máximo uma escrita por
+  // minuto de uso, e a sessão que sai da memória volta com o uso de verdade
+  if (viva.expiraEm - viva.expiraGravada >= RECONFERIR_MS) {
+    data.expiresAt = new Date(viva.expiraEm);
+  }
   if (Object.keys(data).length || agora - viva.conferidaEm >= RECONFERIR_MS) {
-    // a escrita é também a conferência: encerrada em outro processo, não casa
+    if (viva.expiraEm !== viva.expiraGravada)
+      data.expiresAt = new Date(viva.expiraEm);
+    // a escrita é também a conferência: encerrada em outro processo, não casa.
+    // O vencimento é conferido acima, pela memória: o do banco pode estar até
+    // um minuto atrás do uso, e conferir por ele derrubaria quem voltou a mexer
+    // no fim das 2h
     const { count } = await db.userSession.updateMany({
-      where: { id: sid, endedAt: null, expiresAt: { gt: new Date(agora) } },
+      where: { id: sid, endedAt: null },
       data: { ...data, lastSeenAt: new Date(agora) },
     });
     if (!count) throw await recusar(db, sid);
     viva.conferidaEm = agora;
+    viva.expiraGravada = viva.expiraEm;
   }
 
   const pagina = paginaValida(contexto.pagina);
@@ -229,17 +292,21 @@ export async function conferirSessao(
 
 /**
  * Encerra sessões abertas. `exceto` mantém a de quem pediu (troca de senha
- * pelo perfil: os outros aparelhos caem, este continua).
+ * pelo perfil: os outros aparelhos caem, este continua). `todas` é o botão de
+ * pânico do painel: toda sessão em uso, de todo mundo.
  */
 export async function encerrarSessoes(
   db: Banco,
-  filtro: { ids?: string[]; userId?: string; exceto?: string },
+  filtro: { ids?: string[]; userId?: string; exceto?: string; todas?: boolean },
   motivo: SessionEndReason,
   quemEncerrou?: string | null,
 ) {
-  if (!filtro.ids?.length && !filtro.userId) return 0;
+  if (!filtro.ids?.length && !filtro.userId && !filtro.todas) return 0;
   const where = {
     endedAt: null,
+    // as vencidas também têm `endedAt` nulo e ficam um ano na tabela: marcar
+    // todas como encerradas pelo painel seria reescrever o histórico de um ano
+    ...(filtro.todas ? { expiresAt: { gt: new Date() } } : {}),
     ...(filtro.ids ? { id: { in: filtro.ids } } : {}),
     ...(filtro.userId ? { userId: filtro.userId } : {}),
   };

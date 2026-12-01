@@ -26,6 +26,7 @@ import {
 import { modulosDa } from 'src/planos/modulos';
 import { contaBloqueadaNaSessao, contaBloqueadaNoLogin } from './bloqueio';
 import { abrirSessao } from './sessoes';
+import { avisarMonitor } from './presenca';
 
 /** De onde veio a tentativa. O controller extrai da requisição. */
 export type ContextoDeLogin = {
@@ -332,6 +333,8 @@ export class AuthService {
         },
         select: { id: true },
       });
+      // senha errada mexe nos alertas do painel, que só atualiza pelo socket
+      avisarMonitor();
       return tentativa?.id ?? null;
     } catch (erro) {
       this.logger.warn(
