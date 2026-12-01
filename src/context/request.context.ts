@@ -4,8 +4,48 @@ import { randomUUID } from 'crypto';
 /** De onde partiu a escrita. Espelha `PaymentLogSource` no schema. */
 export type OrigemDaEscrita = 'PANEL' | 'WEBHOOK' | 'CRON' | 'SYSTEM';
 
+/** De onde partiu a escrita no registro de atividades. Espelha `LogOrigin`. */
+export type OrigemDoLog =
+  | 'SESSION'
+  | 'PUBLIC'
+  | 'WEBHOOK'
+  | 'CRON'
+  | 'INTERNAL'
+  | 'UNEXPECTED';
+
+/**
+ * As únicas rotas que escrevem sem sessão por desenho: quem ainda não entrou
+ * (cadastro, login, Google) ou não consegue entrar (esqueci a senha). Escrita
+ * sem sessão em qualquer outra rota é `UNEXPECTED`: rota sem proteção sendo
+ * usada de fora, ou erro. Rota pública nova que escreve entra aqui, de
+ * propósito — senão ela aparece como alerta.
+ */
+export const ESCRITAS_PUBLICAS = new Set([
+  'POST /users',
+  'POST /auth/login',
+  'POST /auth/google',
+  'POST /auth/password/forgot',
+  'POST /auth/password/verify-code',
+  'POST /auth/password/reset',
+]);
+
+/** A origem de uma requisição HTTP, pelo que ela traz */
+export function origemDaRequisicao(
+  operation: string | undefined,
+  sessionId: string | undefined,
+): OrigemDoLog {
+  if (sessionId) return 'SESSION';
+  if (operation?.includes(' /webhooks/')) return 'WEBHOOK';
+  if (operation && ESCRITAS_PUBLICAS.has(operation)) return 'PUBLIC';
+  return 'UNEXPECTED';
+}
+
 export interface RequestContext {
   userId?: string | null;
+  /** a sessão do token (`sid`); nula fora de sessão */
+  sessionId?: string | null;
+  /** de onde partiu a escrita, no registro de atividades */
+  origem?: OrigemDoLog;
   /**
    * Identificador da requisição. Uma ação do painel costuma escrever em várias
    * tabelas (inscrever alguém mexe em inscrição, pagamento e vínculo), e é isto
@@ -56,6 +96,7 @@ export function runAsJob<T>(nome: string, executar: () => Promise<T>) {
       requestId: randomUUID(),
       operation: `CRON ${nome}`,
       source: 'CRON',
+      origem: 'CRON',
     },
     executar,
   );

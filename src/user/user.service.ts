@@ -70,7 +70,16 @@ export class UserService {
     private mailService: MailService,
   ) {}
 
-  async create(data: UserDTO, contexto: ContextoDoAceite = {}) {
+  /**
+   * `peloPainel`: o super admin cadastrando outra pessoa. A conta nasce sem
+   * sessão e a resposta não leva token — a pessoa não entrou no sistema, e o
+   * token da conta dela não pode parar no navegador de quem cadastrou.
+   */
+  async create(
+    data: UserDTO,
+    contexto: ContextoDoAceite = {},
+    { peloPainel = false }: { peloPainel?: boolean } = {},
+  ) {
     const userCpfExists = await this.prisma.user.findFirst({
       where: {
         cpf: data.cpf,
@@ -141,19 +150,23 @@ export class UserService {
         await registrarAceite(this.prisma, user.id, contexto);
       }
 
-      // o nome, como no login: com o CPF aqui, ele saía em todo log de
-      // requisição (o rótulo do log é o `username` do token)
-      // o cadastro já devolve a pessoa logada: é um login, com sessão própria
+      // o hash não sai daqui: a tela guarda este objeto no navegador, e com o
+      // hash em mãos dá para tentar adivinhar a senha fora do sistema
+      const { password: _hash, ...semSenha } = user;
+      if (peloPainel) return { user: semSenha };
+
+      // o cadastro já devolve a pessoa logada: é uma entrada, com sessão
+      // própria e registro em `LoginAttempt` como qualquer login
       const sid = await abrirSessao(
         this.prisma,
         user.id,
         LoginMethod.SIGNUP,
         contexto,
       );
+      await this.registrarEntradaDoCadastro(user, sid, contexto);
+      // o nome, como no login: com o CPF aqui, ele saía em todo log de
+      // requisição (o rótulo do log é o `username` do token)
       const payload = { username: user.fullName, sub: user.id, sid };
-      // o hash não sai daqui: a tela guarda este objeto no navegador, e com o
-      // hash em mãos dá para tentar adivinhar a senha fora do sistema
-      const { password: _hash, ...semSenha } = user;
       return {
         access_token: this.jwtService.sign(payload),
         user: semSenha,
@@ -161,6 +174,33 @@ export class UserService {
     } catch (error) {
       throw new InternalServerErrorException();
     }
+  }
+
+  /**
+   * A entrada do cadastro no registro de entradas: todo início de sessão fica
+   * lá, seja login por senha, pelo Google ou conta nova. Falhar aqui não
+   * desfaz o cadastro (como no login, a auditoria não barra a porta).
+   */
+  private async registrarEntradaDoCadastro(
+    user: { id: string; cpf: string },
+    sessionId: string,
+    contexto: ContextoDoAceite,
+  ) {
+    await this.prisma.loginAttempt
+      .create({
+        data: {
+          document: user.cpf,
+          userId: user.id,
+          success: true,
+          method: LoginMethod.SIGNUP,
+          sessionId,
+          ip: contexto.ip ?? null,
+          userAgent: contexto.userAgent?.slice(0, 255) ?? null,
+        },
+      })
+      .catch((erro) =>
+        this.logger.warn(`Entrada do cadastro não registrada: ${erro?.message}`),
+      );
   }
 
   /**

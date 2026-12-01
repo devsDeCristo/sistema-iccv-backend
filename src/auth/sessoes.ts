@@ -2,6 +2,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { LoginMethod, PrismaClient, SessionEndReason } from '@prisma/client';
 import { contaBloqueadaNaSessao } from './bloqueio';
 import { derrubarAbas } from './presenca';
+import { requestContext } from 'src/context/request.context';
 
 /**
  * Sessões encerráveis pelo servidor. Cada login abre uma `UserSession`, e o
@@ -16,6 +17,7 @@ import { derrubarAbas } from './presenca';
  */
 
 type Banco = Pick<PrismaClient, 'userSession'>;
+type BancoComLog = Pick<PrismaClient, 'userSession' | 'log'>;
 
 /** Igual ao `expiresIn` do `JwtModule`: a sessão não passa do token */
 export const DURACAO_SESSAO_MS = 24 * 60 * 60 * 1000;
@@ -66,7 +68,7 @@ export function paginaValida(texto?: string | string[] | null) {
 
 /** Login, Google ou cadastro: abre a sessão e devolve o id que vai no token */
 export async function abrirSessao(
-  db: Banco,
+  db: BancoComLog,
   userId: string,
   method: LoginMethod,
   contexto: ContextoDaSessao = {},
@@ -87,7 +89,26 @@ export async function abrirSessao(
     },
     select: { id: true },
   });
+  await assumirARequisicao(db, sessao.id, userId);
   return sessao.id;
+}
+
+/**
+ * Login, Google e cadastro escrevem antes de a sessão existir (a conta criada,
+ * o termo aceito, a conta Google atualizada). Aberta a sessão, essas escritas
+ * passam a ser dela — foi a pessoa entrando —, e o que vier depois, na mesma
+ * requisição, já nasce com ela.
+ */
+async function assumirARequisicao(db: BancoComLog, sid: string, userId: string) {
+  const store = requestContext.getStore();
+  if (!store?.requestId) return;
+  store.sessionId = sid;
+  store.userId = userId;
+  store.origem = 'SESSION';
+  await db.log.updateMany({
+    where: { requestId: store.requestId, sessionId: null },
+    data: { sessionId: sid, userId, origin: 'SESSION' },
+  });
 }
 
 /** Por que a sessão caiu, no corpo do 401 — o front explica no login */

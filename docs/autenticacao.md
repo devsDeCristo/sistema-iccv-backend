@@ -27,7 +27,10 @@ Arquivos: `src/auth/auth.controller.ts`, `src/auth/auth.service.ts`,
 
 ### Tentativas de login
 
-Toda chamada a `POST /auth/login` grava uma linha em `LoginAttempt` — dando
+`LoginAttempt` é o registro de **toda entrada** no sistema: login por CPF e
+senha (`PASSWORD`), pelo Google (`GOOGLE`) e conta nova pelo cadastro público
+(`SIGNUP`, que já entra logada). A que dá certo aponta para a sessão que abriu
+(`sessionId`). Toda chamada a `POST /auth/login` grava uma linha — dando
 certo ou não —, com o documento digitado, IP, `User-Agent` (cortado em 255
 caracteres) e o motivo da falha (`USER_NOT_FOUND` ou `WRONG_PASSWORD`). A
 senha nunca é gravada, nem em claro nem em hash. Se a escrita falhar, o login

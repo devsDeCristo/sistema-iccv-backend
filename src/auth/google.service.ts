@@ -105,7 +105,7 @@ export class GoogleService {
       throw contaBloqueadaNoLogin();
     }
 
-    await this.authService.registrarTentativa({
+    const tentativaId = await this.authService.registrarTentativa({
       document: conta.email,
       userId: user.id,
       success: true,
@@ -116,7 +116,7 @@ export class GoogleService {
     // o mesmo formato do login por senha: sem o hash e com o perfil efetivo
     const { password: _hash, block: _bloqueio, ...semSenha } = user;
     return this.authService.login(
-      { ...semSenha, role: perfilEfetivo(user) },
+      { ...semSenha, role: perfilEfetivo(user), tentativaId },
       contexto,
       LoginMethod.GOOGLE,
     );

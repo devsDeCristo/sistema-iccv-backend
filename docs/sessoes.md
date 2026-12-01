@@ -34,6 +34,18 @@ As duas tabelas ficam fora da auditoria automática (`PrismaService`): o último
 acesso é regravado a cada minuto de uso e cada tela é uma linha. Quem encerrou
 o quê fica na própria sessão.
 
+## Login → sessão
+
+Toda sessão começa com uma entrada em `LoginAttempt`, que aponta para ela
+(`sessionId`): login por senha e pelo Google (`registrarTentativa` devolve o
+id, e `AuthService.login` liga os dois depois de `abrirSessao`) e a conta
+nova do cadastro público (`method: SIGNUP`, gravada por `UserService.create`).
+O cadastro pelo painel (`POST /users/panel`) não abre sessão nem grava
+entrada.
+`GET /logs/login-attempts` devolve `sessao` (`id`, `estado`: ativa,
+encerrada ou expirada, `endReason`, `endedAt`). Logins anteriores a isso e
+falhas ficam sem sessão.
+
 ## Abrir (`abrirSessao`, `src/auth/sessoes.ts`)
 
 `AuthService.login` (CPF e senha, e o Google pelo `GoogleService`) e o cadastro
@@ -132,6 +144,7 @@ segurança.
 | `GET` | `/sessions` | sessões abertas agrupadas por pessoa, com as abas abertas, resumo e alertas |
 | `POST` | `/sessions/end` | `{ ids: [] }` (1 a 200): encerra essas sessões. A de quem pede nunca entra (`400`: use Sair) |
 | `DELETE` | `/sessions/users/:userId` | encerra todas da pessoa; para quem pede, as outras dele |
+| `GET` | `/sessions/:id/history` | uma sessão só: aparelho, como entrou e terminou, telas abertas nela e as ações da pessoa entre o login e o fim |
 | `GET` | `/sessions/users/:userId/timeline` | linha do tempo (`de`, `ate` ISO; `tipos=acessos,paginas,acoes`) |
 
 ### `GET /sessions`
@@ -183,6 +196,10 @@ Junta, num período (padrão 24h, máximo 31 dias):
 - **acoes:** o que ela mudou (`Log` com ela como autora), uma linha por
   requisição, com o nome da operação (`operationLabel`).
 
+O histórico de uma sessão (`GET /sessions/:id/history`) pega as ações pelo
+`sessionId` gravado em cada escrita (ver `docs/logs-e-auditoria.md`); só o
+histórico anterior a essa coluna entra pela pessoa e pelo horário.
+
 Cada fonte traz até 200 eventos. Se alguma bateu no limite, o que é mais
 antigo que o último evento dela fica para a próxima página (`juntarFontes`) e
 a resposta traz `cursor`; a próxima página pede `ate = cursor` e o front
@@ -193,9 +210,29 @@ banco (só no log do processo).
 
 ## Retenção
 
-`CronService.purgeOldSessions`, todo dia às 4h: sessões que acabaram (ou
-venceram) há mais de 90 dias saem, com as telas delas; telas com mais de 90
-dias saem também.
+**1 ano**, para as quatro partes juntas: sessões, telas abertas, tentativas
+de login (entradas) e registro de atividades. São ligadas entre si (a entrada
+abre a sessão, a atividade aponta para a sessão em que foi feita), e prazos
+diferentes quebrariam esse vínculo.
+
+- **Por que 1 ano:** o Marco Civil da Internet (Lei 12.965/2014, art. 15)
+  obriga o provedor de aplicação a guardar os registros de acesso (data, hora
+  e IP) por pelo menos 6 meses, sob sigilo; 1 ano dá folga. A LGPD (art. 6º,
+  III, e art. 16) pede que não fiquem para sempre. Decisão de 30/11/2026.
+- **TimescaleDB:** atividades, entradas e telas são hypertables com
+  retenção de 1 ano no próprio banco (ver `docs/logs-e-auditoria.md`,
+  Retenção e TimescaleDB).
+- **Rotina:** `CronService.purgarHistoricoDeAcesso`, todo dia às 4h
+  (`RETENCAO_DO_ACESSO_DIAS = 365`). Atividades e entradas saem em lotes de
+  5000 (na primeira vez a tabela de atividades pode ter anos de registro);
+  telas por data; sessões só as que acabaram ou venceram há mais de 1 ano
+  (aberta não sai).
+- **Fora:** o histórico do dinheiro (`PaymentLog`) tem prazo próprio (fiscal)
+  e não é apagado por esta rotina.
+- **Ordem judicial** pode pedir guarda por mais tempo de um caso (Marco Civil,
+  art. 15, §2º): aí os registros daquele caso precisam ser separados antes da
+  limpeza. Até 30/11/2026 as sessões saíam com 90 dias (abaixo do mínimo
+  legal) e entradas e atividades nunca saíam.
 
 ## Testes
 

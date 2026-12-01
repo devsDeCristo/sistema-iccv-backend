@@ -347,7 +347,7 @@ model UserToken {
 /// exatamente isso que mostra alguém varrendo CPFs. Senha nunca é gravada, em
 /// claro nem em hash.
 model LoginAttempt {
-  id        String              @id @default(uuid())
+  id        String              @default(uuid())
   /// O documento digitado, como veio. Fica preenchido também nas falhas.
   document  String
   /// Nulo quando o documento não bate com ninguém
@@ -359,15 +359,24 @@ model LoginAttempt {
   /// Por onde a pessoa tentou entrar. No Google, `document` guarda o e-mail
   /// da conta Google, que é o que se tem antes de achar o cadastro
   method    LoginMethod         @default(PASSWORD)
+  /// A sessão que este login abriu (só nos que deram certo). Nulo nos logins
+  /// anteriores ao controle de sessões e nas falhas
+  sessionId String?
+  session   UserSession?        @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   ip        String?
   userAgent String?
   createdAt DateTime            @default(now())
 
   /// Atende o gráfico do painel, que varre uma janela de dias
+  /// Chave composta com o tempo: exigência do hypertable (ver `Log`)
+  @@id([id, createdAt])
   @@index([createdAt(sort: Desc)])
   @@index([userId, createdAt(sort: Desc)])
   /// Atende o freio de senha errada, que conta as falhas por documento
   @@index([document, createdAt(sort: Desc)])
+  /// Atende os alertas por IP (varredura de CPF, um IP em várias contas)
+  @@index([ip, createdAt(sort: Desc)])
+  @@index([sessionId])
   @@map("login_attempts")
 }
 
@@ -413,6 +422,8 @@ model UserSession {
   endedById     String?
   endedBy       User?             @relation("SessionEnder", fields: [endedById], references: [id], onDelete: SetNull)
   pages         SessionPageView[]
+  /// O login que abriu esta sessão (o cadastro não tem)
+  loginAttempts LoginAttempt[]
 
   /// Atende as sessões abertas do painel e a lista de uma pessoa
   @@index([userId, createdAt(sort: Desc)])
@@ -434,7 +445,7 @@ enum SessionEndReason {
 /// Uma tela aberta numa sessão do site: grava quando a página muda, e não a
 /// cada requisição. É o "por onde andou" da linha do tempo.
 model SessionPageView {
-  id        String      @id @default(uuid())
+  id        String      @default(uuid())
   sessionId String
   session   UserSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   /// Repetido da sessão para a linha do tempo filtrar por pessoa sem join
@@ -442,7 +453,11 @@ model SessionPageView {
   path      String
   createdAt DateTime    @default(now())
 
+  /// Chave composta com o tempo: exigência do hypertable (ver `Log`)
+  @@id([id, createdAt])
   @@index([userId, createdAt(sort: Desc)])
+  /// Atende o histórico de uma sessão
+  @@index([sessionId, createdAt(sort: Desc)])
   @@index([createdAt])
   @@map("session_page_views")
 }
@@ -1027,7 +1042,7 @@ model Checkin {
 }
 
 model Log {
-  id       String  @id @default(uuid())
+  id       String  @default(uuid())
   model    String // nome da tabela (ex: User, Order, Map)
   action   String // create | update | delete
   entityId String? // id do registro afetado
@@ -1055,14 +1070,47 @@ model Log {
   /// abrir o JSON de todas as linhas a cada consulta.
   targetUserIds String[]
 
+  /// A sessão em que a escrita aconteceu (o `sid` do token). É o que liga uma
+  /// atividade a quem estava logado, de onde e com que aparelho
+  sessionId String?
+  /// De onde partiu a escrita — ver `LogOrigin`. Nulo no histórico anterior
+  /// à coluna
+  origin    LogOrigin?
+
   createdAt DateTime @default(now())
 
+  /// Chave composta com o tempo: exigência do hypertable (TimescaleDB), onde
+  /// toda chave única inclui a coluna que particiona. Ver a migração
+  /// `20261130160000_logs_timescale`
+  @@id([id, createdAt])
   @@index([createdAt(sort: Desc)])
   @@index([requestId])
   @@index([operation, createdAt(sort: Desc)])
   @@index([userId, createdAt(sort: Desc)])
   @@index([targetUserIds(ops: ArrayOps)], type: Gin)
+  @@index([sessionId])
+  @@index([origin, createdAt(sort: Desc)])
   @@map("logs")
+}
+
+/// De onde partiu uma escrita do registro de atividades. O registro de
+/// atividades mostra o que as pessoas fizeram (`SESSION`) e o que não deveria
+/// ter acontecido (`UNEXPECTED`); o resto é o próprio sistema trabalhando.
+enum LogOrigin {
+  /// uma pessoa logada, dentro de uma sessão
+  SESSION
+  /// fluxo público previsto (cadastro, login, Google, esqueci a senha) —
+  /// `ESCRITAS_PUBLICAS` em `src/context/request.context.ts`
+  PUBLIC
+  /// retorno de gateway de pagamento (`/webhooks/*`)
+  WEBHOOK
+  /// rotina agendada (`runAsJob`)
+  CRON
+  /// tarefa interna fora de requisição (ex.: eventos do WhatsApp)
+  INTERNAL
+  /// requisição HTTP sem sessão, numa rota que não é fluxo público: rota sem
+  /// proteção sendo usada de fora, ou erro. Ataque ou bug — vira alerta
+  UNEXPECTED
 }
 
 /// Trilha do dinheiro, separada de `Log` porque a pergunta é outra.

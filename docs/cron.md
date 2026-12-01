@@ -22,7 +22,7 @@ agrupável, em vez de linhas soltas sem origem.
 | --- | --- | --- |
 | `reconcilePayments` | `EVERY_3_HOURS` | reconcilia cobranças pendentes com os gateways de pagamento |
 | `purgeExpiredUserTokens` | `EVERY_DAY_AT_3AM` | apaga tokens de redefinição de senha vencidos |
-| `purgeOldSessions` | `EVERY_DAY_AT_4AM` | apaga sessões acabadas há mais de 90 dias e telas com mais de 90 dias (ver `docs/sessoes.md`) |
+| `purgarHistoricoDeAcesso` | `EVERY_DAY_AT_4AM` | apaga com mais de 1 ano: sessões acabadas, telas, tentativas de login e registro de atividades (ver `docs/sessoes.md`, Retenção) |
 
 ### Reconciliação de pagamentos
 

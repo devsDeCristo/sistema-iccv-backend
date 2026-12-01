@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   LoginFailureReason,
   LoginMethod,
@@ -324,7 +324,7 @@ export class SessoesService {
 
   /** Alertas das tentativas de login: senha errada, varredura, bloqueio */
   private async alertasDeLogin(desde: Date, agora: number): Promise<Alerta[]> {
-    const [falhas, ipsVariosUsuarios, varreduras, travados, bloqueadas] =
+    const [falhas, ipsVariosUsuarios, varreduras, travados, bloqueadas, foraDeSessao] =
       await Promise.all([
         this.prisma.loginAttempt.groupBy({
           by: ['userId'],
@@ -372,6 +372,12 @@ export class SessoesService {
           },
           _count: { _all: true },
         }),
+        // escrita sem sessão numa rota que não é fluxo público
+        this.prisma.log.groupBy({
+          by: ['operation'],
+          where: { origin: 'UNEXPECTED', createdAt: { gte: desde } },
+          _count: { _all: true },
+        }),
       ]);
 
     const alertas: Alerta[] = [];
@@ -412,6 +418,16 @@ export class SessoesService {
         } documento(s) com ${FALHAS_PARA_BLOQUEIO}+ erros nos últimos ${
           JANELA_MS / 60000
         } min: ${travados.map((t) => t.document).join(', ')}.`,
+      });
+    }
+    for (const f of foraDeSessao) {
+      alertas.push({
+        nivel: 'alta',
+        tipo: 'escrita_fora_de_sessao',
+        titulo: 'Alteração no sistema fora de sessão',
+        detalhe: `${f._count._all} escrita(s) em 24h por ${
+          f.operation ?? 'rota desconhecida'
+        } sem ninguém logado. Rota sem proteção sendo usada de fora, ou erro: veja em Atividades.`,
       });
     }
     for (const b of bloqueadas) {
@@ -475,6 +491,118 @@ export class SessoesService {
   }
 
   /**
+   * O histórico de uma sessão só (aba Logins → sessão que já acabou): o
+   * aparelho, como entrou e como terminou, as telas abertas nela e o que a
+   * pessoa fez nela (pelo `sessionId` de cada escrita).
+   */
+  async historicoDaSessao(id: string) {
+    const s = await this.prisma.userSession.findUnique({
+      where: { id },
+      include: {
+        user: { select: { id: true, fullName: true, profilePhotoUrl: true } },
+        endedBy: { select: { fullName: true } },
+      },
+    });
+    if (!s) throw new NotFoundException('Sessão não encontrada');
+    const fim = s.endedAt ?? (s.expiresAt.getTime() < Date.now() ? s.expiresAt : new Date());
+    const [telas, acoes] = await Promise.all([
+      this.prisma.sessionPageView.findMany({
+        where: { sessionId: id },
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+      }),
+      this.prisma.log.findMany({
+        // o que foi feito nesta sessão; o histórico anterior à coluna não tem
+        // sessão gravada e entra pela pessoa e pelo horário
+        where: {
+          OR: [
+            { sessionId: id },
+            { sessionId: null, origin: null, userId: s.userId, createdAt: { gte: s.createdAt, lte: fim } },
+          ],
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+        select: { id: true, createdAt: true, requestId: true, operation: true, model: true, action: true },
+      }),
+    ]);
+
+    const eventos: Evento[] = [];
+    if (s.endedAt) {
+      eventos.push({
+        id: `s:${s.id}`,
+        em: s.endedAt.toISOString(),
+        tipo: 'saida',
+        titulo: TITULO_DA_SAIDA[s.endReason!] ?? 'Sessão encerrada',
+        detalhe: s.endReason === SessionEndReason.ADMIN && s.endedBy ? `por ${s.endedBy.fullName.trim()}` : null,
+        ip: s.lastIp,
+      });
+    }
+    const grupos = new Map<string, Evento & { escritas: number }>();
+    for (const r of acoes) {
+      const chave = r.requestId ?? r.id;
+      const g = grupos.get(chave);
+      if (g) {
+        g.escritas += 1;
+        continue;
+      }
+      grupos.set(chave, {
+        id: `a:${chave}`,
+        em: r.createdAt.toISOString(),
+        tipo: 'acao',
+        titulo: operationLabel(r.operation) ?? `${actionLabel(r.action)} · ${modelLabel(r.model)}`,
+        logId: chave,
+        escritas: 1,
+      });
+    }
+    eventos.push(
+      ...[...grupos.values()].map(({ escritas, ...e }) => ({
+        ...e,
+        detalhe: escritas > 1 ? `${escritas} alterações` : null,
+      })),
+      ...telas.map((t) => ({
+        id: `p:${t.id}`,
+        em: t.createdAt.toISOString(),
+        tipo: 'pagina' as const,
+        titulo: t.path,
+      })),
+      {
+        id: `l:${s.id}`,
+        em: s.createdAt.toISOString(),
+        tipo: 'login',
+        titulo:
+          s.method === LoginMethod.GOOGLE
+            ? 'Entrou pelo Google'
+            : s.method === LoginMethod.SIGNUP
+              ? 'Criou a conta e entrou'
+              : 'Entrou',
+        ip: s.ip,
+        dispositivo: descreverDispositivo(s.userAgent).resumo,
+      },
+    );
+    eventos.sort((a, b) => b.em.localeCompare(a.em));
+
+    return {
+      id: s.id,
+      user: pessoa(s.user),
+      method: s.method,
+      createdAt: s.createdAt,
+      expiresAt: s.expiresAt,
+      lastSeenAt: s.lastSeenAt,
+      endedAt: s.endedAt,
+      endReason: s.endReason,
+      endedBy: s.endedBy ? s.endedBy.fullName.trim() : null,
+      estado: s.endedAt ? 'encerrada' : s.expiresAt.getTime() <= Date.now() ? 'expirada' : 'ativa',
+      ip: s.ip,
+      lastIp: s.lastIp,
+      ips: s.ips,
+      dispositivo: descreverDispositivo(s.lastUserAgent ?? s.userAgent),
+      userAgent: s.lastUserAgent ?? s.userAgent,
+      navegadores: [...new Set(s.userAgents.map(navegadorDe))],
+      eventos,
+    };
+  }
+
+  /**
    * A linha do tempo de uma pessoa: entradas, saídas, telas e ações, num
    * período. Cada fonte traz no máximo `LIMITE_DA_FONTE`; a próxima página
    * pede `ate = cursor` e o front descarta os repetidos pelo id.
@@ -516,7 +644,9 @@ export class SessoesService {
               titulo: r.success
                 ? r.method === LoginMethod.GOOGLE
                   ? 'Entrou pelo Google'
-                  : 'Entrou'
+                  : r.method === LoginMethod.SIGNUP
+                    ? 'Criou a conta e entrou'
+                    : 'Entrou'
                 : TITULO_DA_FALHA[r.reason!] ?? 'Falha no login',
               ip: r.ip,
               dispositivo: descreverDispositivo(r.userAgent).resumo,

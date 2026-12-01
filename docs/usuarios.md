@@ -8,7 +8,14 @@ correspondente no `ic-front`: `docs/login-e-cadastro.md`, `docs/perfil.md` e
 
 ## Cadastro
 
-- **Rota:** `POST /users`, pública.
+- **Rota:** `POST /users`, pública. A conta nova já entra: abre sessão
+  (`SIGNUP`), grava a entrada em `LoginAttempt` (`method: SIGNUP`, ligada à
+  sessão) e devolve o token.
+- **Pelo painel:** `POST /users/panel` (super admin e dev), mesmo cadastro,
+  mas **sem sessão, sem entrada e sem token** — quem foi cadastrado não
+  entrou. Até 30/11/2026 o painel usava a rota pública, e cada conta criada
+  pelo admin abria uma sessão no nome da pessoa e mandava o token dela ao
+  navegador do admin.
 - **Perfil e igreja nunca vêm do corpo:** quem se cadastra sozinho nasce
   `Role.USER` (5) e sem vínculo de igreja, mesmo que o corpo mande `role` ou
   `churchRoles` — esses campos são descartados antes de gravar. Promoção de

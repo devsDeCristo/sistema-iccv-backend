@@ -8,7 +8,11 @@ import {
 import { PATH_METADATA } from '@nestjs/common/constants';
 import { Reflector } from '@nestjs/core';
 import { Observable } from 'rxjs';
-import { OrigemDaEscrita, requestContext } from 'src/context/request.context';
+import {
+  OrigemDaEscrita,
+  origemDaRequisicao,
+  requestContext,
+} from 'src/context/request.context';
 import { randomUUID } from 'crypto';
 
 @Injectable()
@@ -26,15 +30,24 @@ export class RequestContextInterceptor implements NestInterceptor {
 
     const operation = this.operacaoDe(context, req);
     const source = this.origemDe(operation, userId);
+    const sessionId = req.user?.sid;
+    // fora de HTTP (socket) não há rota: o que escrever ali é tarefa interna
+    const origem =
+      context.getType() === 'http'
+        ? origemDaRequisicao(operation, sessionId)
+        : 'INTERNAL';
 
     return new Observable((subscriber) => {
-      requestContext.run({ userId, requestId, operation, source }, () => {
+      requestContext.run(
+        { userId, sessionId, requestId, operation, source, origem },
+        () => {
         next.handle().subscribe({
           next: (value) => subscriber.next(value),
           error: (err) => subscriber.error(err),
           complete: () => subscriber.complete(),
         });
-      });
+        },
+      );
     });
   }
 

@@ -94,3 +94,63 @@ describe('reconciliação — pedido que o gateway não conhece', () => {
     expect(resumo.conferidas).toBe(0);
   });
 });
+
+/**
+ * Sessões, entradas e atividades saem juntas com 1 ano: são ligadas entre si,
+ * e prazos diferentes quebrariam o vínculo. O Marco Civil exige 6 meses.
+ */
+describe('limpeza do histórico de acesso', () => {
+  const montar = (lotes: number[], hypertables: string[] = []) => {
+    const executeRaw = jest.fn();
+    lotes.forEach((n) => executeRaw.mockResolvedValueOnce(n));
+    executeRaw.mockResolvedValue(0);
+    const queryRaw = jest
+      .fn()
+      .mockResolvedValueOnce([{ tem: hypertables.length > 0 }])
+      .mockResolvedValueOnce(hypertables.map((nome) => ({ nome })));
+    const banco = {
+      $executeRaw: executeRaw,
+      $queryRaw: queryRaw,
+      sessionPageView: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      userSession: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    };
+    return { service: new CronService(banco as any, {} as any), banco };
+  };
+  const umAnoAtras = () => Date.now() - 365 * 86_400_000;
+
+  it('apaga o que passou de 1 ano, e só isso', async () => {
+    const { service, banco } = montar([]);
+    await service.purgarHistoricoDeAcesso();
+
+    const limite: Date = banco.userSession.deleteMany.mock.calls[0][0].where.OR[0].endedAt.lt;
+    expect(Math.abs(limite.getTime() - umAnoAtras())).toBeLessThan(5000);
+    expect(banco.sessionPageView.deleteMany).toHaveBeenCalledWith({
+      where: { createdAt: { lt: limite } },
+    });
+    // logs e login_attempts pelo mesmo limite
+    expect(banco.$executeRaw).toHaveBeenCalledTimes(2);
+  });
+
+  it('em lotes: repete enquanto o lote vier cheio', async () => {
+    // logs: dois lotes cheios e um parcial; login_attempts: um parcial
+    const { service, banco } = montar([5000, 5000, 12, 3]);
+    await service.purgarHistoricoDeAcesso();
+    expect(banco.$executeRaw).toHaveBeenCalledTimes(4);
+  });
+
+  it('sessão ainda aberta não sai, por mais antiga', async () => {
+    const { service, banco } = montar([]);
+    await service.purgarHistoricoDeAcesso();
+    const where = banco.userSession.deleteMany.mock.calls[0][0].where;
+    expect(Object.keys(where)).toEqual(['OR']);
+    expect(where.OR.map((c: object) => Object.keys(c)[0])).toEqual(['endedAt', 'expiresAt']);
+  });
+
+  it('com TimescaleDB, a retenção é dele: a rotina só apaga as sessões', async () => {
+    const { service, banco } = montar([], ['logs', 'login_attempts', 'session_page_views']);
+    await service.purgarHistoricoDeAcesso();
+    expect(banco.$executeRaw).not.toHaveBeenCalled();
+    expect(banco.sessionPageView.deleteMany).not.toHaveBeenCalled();
+    expect(banco.userSession.deleteMany).toHaveBeenCalled();
+  });
+});

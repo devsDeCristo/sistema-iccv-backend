@@ -77,6 +77,21 @@ export class UserController {
       userAgent: req.headers?.['user-agent'],
     });
   }
+  /**
+   * Cadastro feito pelo super admin, no painel. Igual ao público, mas sem
+   * abrir sessão nem devolver token: quem foi cadastrado não entrou.
+   */
+  @Post('panel')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...SUPER_ADMIN_ROLES)
+  @ApiOperation({ summary: 'Cadastro pelo painel (sem sessão para a pessoa)' })
+  async createPeloPainel(@Body() data: UserDTO, @Req() req: any) {
+    return this.userService.create(
+      data,
+      { ip: req.ip, userAgent: req.headers?.['user-agent'] },
+      { peloPainel: true },
+    );
+  }
   // riando somente no evento
   // @ApiOperation({ summary: 'Create relation user event' })
   // @Post(':idUser/event/:idEvent')

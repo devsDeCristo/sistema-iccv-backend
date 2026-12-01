@@ -203,7 +203,8 @@ export class AuthService {
         throw contaBloqueadaNoLogin();
       }
 
-      await this.registrarTentativa({
+      // o id volta para o login ligar a tentativa à sessão que ela abrir
+      const tentativaId = await this.registrarTentativa({
         document,
         userId: user.id,
         success: true,
@@ -214,7 +215,7 @@ export class AuthService {
       // gravado: é por ele que o front decide abrir o painel, e o gravado pode
       // estar atrasado em relação aos vínculos (igreja desativada)
       const { password: _, block: _bloqueio, ...userWithoutPassword } = user;
-      return { ...userWithoutPassword, role: perfilEfetivo(user) };
+      return { ...userWithoutPassword, role: perfilEfetivo(user), tentativaId };
     }
 
     await this.registrarTentativa({
@@ -317,7 +318,7 @@ export class AuthService {
     contexto?: ContextoDeLogin;
   }) {
     try {
-      await this.prisma.loginAttempt.create({
+      const tentativa = await this.prisma.loginAttempt.create({
         data: {
           document: dados.document,
           userId: dados.userId ?? null,
@@ -329,11 +330,14 @@ export class AuthService {
           // de texto sem teto no banco
           userAgent: dados.contexto?.userAgent?.slice(0, 255) ?? null,
         },
+        select: { id: true },
       });
+      return tentativa?.id ?? null;
     } catch (erro) {
       this.logger.warn(
         `Não foi possível registrar a tentativa de login: ${erro?.message}`,
       );
+      return null;
     }
   }
 
@@ -342,11 +346,22 @@ export class AuthService {
    * permite encerrar este aparelho sem esperar as 24h do token.
    */
   async login(
-    user: any,
+    { tentativaId, ...user }: any,
     contexto?: ContextoDeLogin,
     method: LoginMethod = LoginMethod.PASSWORD,
   ) {
     const sid = await abrirSessao(this.prisma, user.id, method, contexto);
+    // a tentativa aponta para a sessão que abriu (aba Logins → Sessão); falhar
+    // aqui não derruba o login, como no registro da tentativa
+    if (tentativaId) {
+      await this.prisma.loginAttempt
+        // `updateMany`: a chave é composta com a data (hypertable), e o id
+        // sozinho já identifica a tentativa
+        .updateMany({ where: { id: tentativaId }, data: { sessionId: sid } })
+        .catch((erro) =>
+          this.logger.warn(`Tentativa sem sessão ligada: ${erro?.message}`),
+        );
+    }
     const payload = {
       sub: user.id,
       username: user.fullName,

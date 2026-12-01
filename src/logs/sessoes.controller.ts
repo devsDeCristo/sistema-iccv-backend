@@ -54,6 +54,14 @@ export class SessoesController {
   }
 
   @ApiOperation({
+    summary: 'Histórico de uma sessão: aparelho, telas, ações e como terminou',
+  })
+  @Get(':id/history')
+  historico(@Param('id') id: string) {
+    return this.sessoes.historicoDaSessao(id);
+  }
+
+  @ApiOperation({
     summary: 'Linha do tempo: entradas, saídas, telas e ações (padrão 24h)',
   })
   @Get('users/:userId/timeline')

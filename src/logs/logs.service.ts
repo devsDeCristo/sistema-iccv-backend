@@ -49,6 +49,30 @@ function targetsRaw(row: Log): string[] {
 const DEFAULT_WINDOW_HOURS = 24;
 const DEFAULT_LIMIT = 50;
 
+/**
+ * A sessão em poucas palavras, para a coluna Sessão de Logins e Atividades:
+ * ativa, encerrada (com o motivo) ou vencida. Nula quando não há sessão
+ * (falha de login, histórico antigo) ou quando ela já foi apagada (90 dias).
+ */
+function resumoDaSessao(
+  s:
+    | { id: string; endedAt: Date | null; endReason: string | null; expiresAt: Date }
+    | null
+    | undefined,
+) {
+  if (!s) return null;
+  return {
+    id: s.id,
+    estado: s.endedAt
+      ? 'encerrada'
+      : s.expiresAt.getTime() <= Date.now()
+        ? 'expirada'
+        : 'ativa',
+    endReason: s.endReason,
+    endedAt: s.endedAt,
+  };
+}
+
 @Injectable()
 export class LogsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -85,17 +109,21 @@ export class LogsService {
         `
       : [];
 
-    const people = await this.resolvePeople(rows);
+    const [people, sessoes] = await Promise.all([
+      this.resolvePeople(rows),
+      this.resolveSessoes(rows),
+    ]);
 
     return {
       // a ordem dos grupos é a da consulta paginada; as linhas vêm soltas
-      items: chaves.map((chave) =>
-        this.toGroup(
+      items: chaves.map((chave) => {
+        const grupo = this.toGroup(
           chave,
           rows.filter((row) => (row.requestId ?? row.id) === chave),
           people,
-        ),
-      ),
+        );
+        return { ...grupo, sessao: resumoDaSessao(sessoes.get(grupo.sessionId)) };
+      }),
       total,
       page,
       limit,
@@ -135,6 +163,9 @@ export class LogsService {
         where,
         include: {
           user: { select: { id: true, fullName: true, profilePhotoUrl: true } },
+          session: {
+            select: { id: true, endedAt: true, endReason: true, expiresAt: true },
+          },
         },
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * limit,
@@ -149,8 +180,10 @@ export class LogsService {
     ]);
 
     return {
-      items: items.map((item) => ({
+      items: items.map(({ session, ...item }) => ({
         ...item,
+        // a sessão que o login abriu: ativa, encerrada (com o motivo) ou vencida
+        sessao: resumoDaSessao(session),
         dispositivo: descreverDispositivo(item.userAgent),
         user: item.user
           ? {
@@ -180,7 +213,24 @@ export class LogsService {
       throw new NotFoundException('Registro de atividade não encontrado');
     }
 
-    return this.toGroup(chave, rows, await this.resolvePeople(rows));
+    const [people, sessoes] = await Promise.all([
+      this.resolvePeople(rows),
+      this.resolveSessoes(rows),
+    ]);
+    const grupo = this.toGroup(chave, rows, people);
+    return { ...grupo, sessao: resumoDaSessao(sessoes.get(grupo.sessionId)) };
+  }
+
+  /** As sessões das escritas da página, numa consulta só */
+  private async resolveSessoes(rows: Log[]) {
+    const ids = [...new Set(rows.map((r) => r.sessionId).filter(Boolean))] as string[];
+    const sessoes = ids.length
+      ? await this.prisma.userSession.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, endedAt: true, endReason: true, expiresAt: true },
+        })
+      : [];
+    return new Map(sessoes.map((s) => [s.id, s] as const));
   }
 
   /**
@@ -216,8 +266,15 @@ export class LogsService {
      */
     const operation = rows.find((row) => row.operation)?.operation ?? null;
 
+    // uma escrita sem sessão onde não devia já marca a ação inteira
+    const foraDeSessao = rows.some((row) => row.origin === 'UNEXPECTED');
+
     return {
       id: chave,
+      /** escrita sem sessão fora dos fluxos públicos: ataque ou erro */
+      foraDeSessao,
+      /** a sessão em que a ação aconteceu; nula no histórico antigo */
+      sessionId: rows.find((row) => row.sessionId)?.sessionId ?? null,
       // a mais recente do grupo: é o instante em que a ação terminou
       createdAt: rows[rows.length - 1].createdAt,
       actorName: principal.actorName,
@@ -269,7 +326,15 @@ export class LogsService {
       ? new Date(query.from)
       : new Date(Date.now() - DEFAULT_WINDOW_HOURS * 60 * 60 * 1000);
 
-    const conditions: Prisma.Sql[] = [Prisma.sql`"createdAt" >= ${from}`];
+    const conditions: Prisma.Sql[] = [
+      Prisma.sql`"createdAt" >= ${from}`,
+      // Só o que as pessoas fizeram (dentro de uma sessão) e o que não devia
+      // ter acontecido (escrita sem sessão fora dos fluxos públicos). Rotina,
+      // webhook, fluxo público e tarefa interna são o sistema trabalhando, e
+      // têm o lugar deles (tesouraria, logs do processo). O histórico anterior
+      // à coluna entra quando tem autor: era alguém logado.
+      Prisma.sql`("origin" IN ('SESSION', 'UNEXPECTED') OR ("origin" IS NULL AND "userId" IS NOT NULL))`,
+    ];
 
     if (query.to) {
       conditions.push(Prisma.sql`"createdAt" <= ${new Date(query.to)}`);

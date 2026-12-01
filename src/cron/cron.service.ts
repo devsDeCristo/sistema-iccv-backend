@@ -4,6 +4,7 @@ import {
   CheckoutStatus,
   PaymentProvider,
   PaymentReceived,
+  Prisma,
   PaymentStatus,
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma';
@@ -45,6 +46,10 @@ interface CobrancaPendente {
  * pagou).
  */
 const PRAZO_PARA_DESISTIR = 24 * 60 * 60 * 1000;
+
+/** Sessões, entradas e atividades: 1 ano (ver `purgarHistoricoDeAcesso`) */
+export const RETENCAO_DO_ACESSO_DIAS = 365;
+const LOTE_DA_LIMPEZA = 5000;
 
 @Injectable()
 export class CronService {
@@ -379,28 +384,71 @@ export class CronService {
   }
 
   /**
-   * O registro de sessões guarda 90 dias: sessões que acabaram (encerradas ou
-   * vencidas) há mais que isso saem, e as telas abertas nelas saem junto
-   * (cascade). As telas de sessões ainda guardadas também param em 90 dias.
+   * O histórico de acesso guarda 1 ano, e as quatro partes juntas: sessões,
+   * telas abertas, tentativas de login (entradas) e registro de atividades.
+   * São ligadas entre si (a entrada abre a sessão, a atividade aponta para a
+   * sessão em que foi feita), e prazos diferentes quebrariam esse vínculo.
+   *
+   * O Marco Civil (Lei 12.965/2014, art. 15) exige guardar os registros de
+   * acesso por pelo menos 6 meses; 1 ano dá folga. A LGPD pede que não fiquem
+   * para sempre. O histórico do dinheiro (`PaymentLog`) não entra: tem prazo
+   * próprio (fiscal). Ver `docs/sessoes.md`.
+   *
+   * Com TimescaleDB, atividades, entradas e telas são hypertables e a
+   * retenção é dele (`add_retention_policy`, descarta a parte inteira de uma
+   * vez — ver a migração `20261130160000_logs_timescale`); aqui sai só o que
+   * for tabela comum. Sem Timescale, apaga em lotes: na primeira vez a tabela
+   * de atividades pode ter anos de registro, e um `DELETE` único seguraria a
+   * tabela por muito tempo.
    */
   @Cron(CronExpression.EVERY_DAY_AT_4AM)
-  purgeOldSessions() {
-    return runAsJob('purgeOldSessions', async () => {
-      const limite = new Date(Date.now() - 90 * 86_400_000);
-      const telas = await this.prisma.sessionPageView.deleteMany({
-        where: { createdAt: { lt: limite } },
-      });
+  purgarHistoricoDeAcesso() {
+    return runAsJob('purgarHistoricoDeAcesso', async () => {
+      const limite = new Date(Date.now() - RETENCAO_DO_ACESSO_DIAS * 86_400_000);
+      const emLotes = async (tabela: 'logs' | 'login_attempts') => {
+        let total = 0;
+        for (;;) {
+          const apagadas = await this.prisma.$executeRaw`
+            DELETE FROM ${Prisma.raw(`"${tabela}"`)} WHERE "id" IN (
+              SELECT "id" FROM ${Prisma.raw(`"${tabela}"`)}
+              WHERE "createdAt" < ${limite} LIMIT ${LOTE_DA_LIMPEZA}
+            )`;
+          total += apagadas;
+          if (apagadas < LOTE_DA_LIMPEZA) return total;
+        }
+      };
+      const doTimescale = await this.hypertables();
+      const atividades = doTimescale.has('logs') ? 0 : await emLotes('logs');
+      const entradas = doTimescale.has('login_attempts')
+        ? 0
+        : await emLotes('login_attempts');
+      const telas = doTimescale.has('session_page_views')
+        ? { count: 0 }
+        : await this.prisma.sessionPageView.deleteMany({
+            where: { createdAt: { lt: limite } },
+          });
+      // sessão aberta não sai, por mais antiga: só as que acabaram ou venceram
       const sessoes = await this.prisma.userSession.deleteMany({
         where: {
           OR: [{ endedAt: { lt: limite } }, { expiresAt: { lt: limite } }],
         },
       });
-      if (telas.count > 0 || sessoes.count > 0) {
+      if (atividades || entradas || telas.count || sessoes.count) {
         this.logger.log(
-          `🧹 ${sessoes.count} sessão(ões) e ${telas.count} tela(s) com mais de 90 dias removida(s)`,
+          `🧹 Histórico de acesso com mais de 1 ano removido: ${sessoes.count} sessão(ões), ${telas.count} tela(s), ${entradas} entrada(s), ${atividades} atividade(s)`,
         );
       }
     });
+  }
+
+  /** As tabelas que são hypertables (vazio num Postgres sem Timescale) */
+  private async hypertables(): Promise<Set<string>> {
+    const [{ tem }] = await this.prisma.$queryRaw<{ tem: boolean }[]>`
+      SELECT to_regclass('timescaledb_information.hypertables') IS NOT NULL AS tem`;
+    if (!tem) return new Set();
+    const linhas = await this.prisma.$queryRaw<{ nome: string }[]>`
+      SELECT hypertable_name AS nome FROM timescaledb_information.hypertables`;
+    return new Set(linhas.map((l) => l.nome));
   }
 
   /**

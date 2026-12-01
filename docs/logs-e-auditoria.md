@@ -35,6 +35,69 @@ intercepta `create`, `update`, `delete`, `createMany`, `updateMany`,
 `model`, `action`, `entityId`, `before`, `after`, `userId`, `requestId`,
 `operation` e `targetUserIds` (quem a ação atingiu).
 
+### Sessão e origem de cada escrita (30/11/2026)
+
+Cada linha grava `sessionId` (o `sid` do token) e `origin` (`LogOrigin`):
+
+| Origem | Quando |
+| --- | --- |
+| `SESSION` | pessoa logada, dentro de uma sessão |
+| `PUBLIC` | fluxo público previsto: `ESCRITAS_PUBLICAS` em `src/context/request.context.ts` (cadastro, login, Google, as três etapas do esqueci a senha) |
+| `WEBHOOK` | `/webhooks/*` (gateways) |
+| `CRON` | rotina (`runAsJob`) |
+| `INTERNAL` | escrita sem contexto de requisição (tarefa em segundo plano) |
+| `UNEXPECTED` | requisição HTTP sem sessão numa rota que não é fluxo público: rota sem proteção usada de fora, ou erro |
+
+- **Classificação:** `origemDaRequisicao` (teste em `src/context/origem.spec.ts`),
+  chamada pelo `RequestContextInterceptor`.
+- **Login, Google e cadastro** escrevem antes de a sessão existir. Ao abrir a
+  sessão, `abrirSessao` passa essas escritas da mesma requisição para ela
+  (`sessionId`, `userId` e `origin: SESSION`): foi a pessoa entrando.
+- **Rota pública nova que escreve** precisa entrar em `ESCRITAS_PUBLICAS`, de
+  propósito: senão aparece como anomalia.
+- **O registro de atividades** (`GET /logs`) mostra só `SESSION` e
+  `UNEXPECTED` (marcada como `foraDeSessao`), mais o histórico anterior à
+  coluna que tem autor. Rotina, webhook, fluxo público e tarefa interna são o
+  sistema trabalhando e têm o lugar deles (o dinheiro em `PaymentLog`).
+- **Sessão de cada ação:** `GET /logs` e `GET /logs/:id` devolvem `sessionId` e
+  `sessao` (`id`, `estado`: ativa, encerrada ou expirada, `endReason`,
+  `endedAt`), o mesmo resumo da coluna Sessão de `GET /logs/login-attempts`
+  (`resumoDaSessao`).
+- **Alerta:** escrita `UNEXPECTED` nas últimas 24h vira o alerta alto
+  `escrita_fora_de_sessao` no painel de sessões, por operação.
+
+### Retenção e TimescaleDB
+
+O registro de atividades e as tentativas de login são guardados por **1 ano**,
+junto com as sessões (ver `docs/sessoes.md`, Retenção). O histórico do
+dinheiro (`PaymentLog`) não entra.
+
+`logs`, `login_attempts` e `session_page_views` são **hypertables** do
+TimescaleDB (migração `20261130160000_logs_timescale`, mesmo modelo do
+sistema MW):
+
+| | Valor |
+| --- | --- |
+| Partes (chunks) | 7 dias, pela coluna `createdAt` |
+| Chave primária | `(id, createdAt)` — o hypertable exige a coluna de tempo em toda chave única |
+| Retenção | `add_retention_policy` de 1 ano: a parte inteira sai de uma vez |
+| Compressão | depois de 7 dias, ordenada por `createdAt DESC`; segmentada por `origin` (logs), `success` (tentativas) e `userId` (telas) |
+
+- **Chave composta no código:** essas tabelas não têm mais `findUnique` /
+  `update` pelo id sozinho; use `findFirst` / `updateMany` com `{ id }`.
+- **Linha comprimida aceita alteração** (Timescale 2.11+): é o que deixa a
+  chave estrangeira `SetNull` funcionar quando uma conta antiga é apagada.
+  Testado no banco local (2.24): a compressão levou a tabela de 24 MB para
+  8,6 MB.
+- **Sem a extensão** (o `docker-compose` local usa `postgres` puro), a
+  migração aplica só a chave composta e os índices, e a rotina
+  `purgarHistoricoDeAcesso` apaga em lotes. Com a extensão, a rotina pula as
+  hypertables e cuida só de `user_sessions`, que é tabela comum (é atualizada
+  a cada uso e outras tabelas apontam para ela).
+- **Produção:** o banco precisa ter a extensão `timescaledb` disponível
+  (imagem `timescale/timescaledb`) para virar hypertable; senão fica no modo
+  sem extensão, que funciona, só sem a compressão.
+
 ### O que fica de fora
 
 | Model | Motivo |

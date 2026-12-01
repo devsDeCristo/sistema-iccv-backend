@@ -517,6 +517,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
           requestId,
           operation,
           targetUserIds: extractTargetUserIds(model, entityId, before, after),
+          sessionId: store?.sessionId ?? null,
+          // sem contexto nenhum é tarefa interna (fora de requisição e de rotina)
+          origin: store?.origem ?? 'INTERNAL',
         },
       });
 
