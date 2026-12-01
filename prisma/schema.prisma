@@ -220,6 +220,12 @@ model User {
   /// dela não contam para o captcha nem para o bloqueio do login: eram contra
   /// a senha antiga.
   passwordChangedAt  DateTime?
+  /// Quando o super admin liberou o login travado por senha errada. As falhas
+  /// de antes deixam de contar, como numa troca de senha
+  loginUnlockedAt    DateTime?
+  /// Quando a conta chegou à 9ª senha errada e passou a exigir redefinição.
+  /// Vale enquanto for mais nova que `passwordChangedAt` e `loginUnlockedAt`
+  passwordResetRequiredAt DateTime?
   /// Vínculos de painel: em qual igreja a pessoa é admin e em qual é
   /// tesouraria. É daqui que sai QUAL igreja ela alcança.
   churchRoles        UserChurchRole[]

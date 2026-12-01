@@ -49,22 +49,40 @@ Arquivos: `src/logs/dispositivo.ts`, `src/logs/logs.controller.ts`,
 
 ### Captcha e bloqueio por senha errada
 
-Freio por documento, contado em `LoginAttempt` (`WRONG_PASSWORD`) numa janela
-de 15 minutos:
+Freio por conta, em degraus, contado em `LoginAttempt` (`WRONG_PASSWORD`) nas
+últimas 24 h desde o último acerto, a última troca de senha ou a liberação:
 
-- **2 erros:** o login passa a exigir o captcha (Cloudflare Turnstile,
-  `captchaToken` no corpo). Sem token válido: `401` com
-  `captchaRequired: true`. Sem `TURNSTILE_SECRET_KEY` o captcha fica
-  desligado.
-- **5 erros:** `429` com `bloqueadoAte`, por 15 minutos a partir do último
-  erro. Durante o bloqueio a senha nem é conferida.
+- **3ª falha:** `429` com `bloqueadoAte`, por 30 s. Dali em diante o login
+  sempre exige o captcha (Cloudflare Turnstile, `captchaToken` no corpo); sem
+  token válido, `401` com `captchaRequired: true`. Sem `TURNSTILE_SECRET_KEY`
+  o captcha fica desligado.
+- **4ª e 5ª:** só o captcha.
+- **6ª falha:** `429` por 5 min.
+- **9ª falha:** `403` com `code: 'REDEFINIR_SENHA'`, gravado em
+  `User.passwordResetRequiredAt`. Recusa até a senha certa; só sai com a
+  redefinição ou a liberação pelo super admin.
+- Os bloqueios contam a partir da falha que os fechou, e durante eles a senha
+  nem é conferida (nada é gravado).
+- **Uma tentativa por vez** por documento (`umaTentativaPorVez`): a que chega
+  com outra em andamento leva `409` na hora. Sem isso, tentativas em paralelo
+  liam a mesma contagem — N chutes de uma vez e degraus pulados. A trava é em
+  memória: com mais de uma instância da API, precisa ir para o banco ou Redis.
+  Se a contagem chegar a 9 sem a trava gravada, a próxima tentativa grava.
 - **Zera** num login certo ou numa troca de senha (redefinição ou perfil,
   `User.passwordChangedAt`): os erros de antes eram contra a senha antiga. A
   tela do bloqueio indica "Esqueci minha senha", então quem redefine entra na
   hora com a senha nova.
-- **Recusa do Turnstile** sai no log como `Turnstile recusou o token: <códigos>`.
-  `invalid-input-secret` é a chave secreta errada no servidor, e com ela todo
-  mundo que errou a senha duas vezes fica preso.
+- **Liberação pelo super admin:** a tela de Usuários mostra quem está travado
+  (`loginBloqueadoAte` e `loginExigeRedefinicao`, só para o super admin) e o
+  menu "Liberar login" (`DELETE /users/:id/login-lock`) grava
+  `User.loginUnlockedAt`, que zera como a troca de senha.
+- **Captcha falhando não tranca ninguém:** só barra o token que a Cloudflare
+  recusa (`Turnstile recusou o token: <códigos>` no log). Cloudflare fora do ar
+  ou chave errada no servidor (`invalid-input-secret`) dispensam o captcha
+  (`Turnstile com erro, captcha dispensado`). Widget que não carrega no
+  aparelho manda `captchaFalhou: true`, e o servidor aceita no freio de senha
+  errada; os degraus seguem valendo. Na varredura de CPF o token continua
+  obrigatório: lá não há bloqueio por trás.
 
 Arquivos: `src/auth/protecao-de-login.ts`, `src/auth/auth.service.ts`.
 

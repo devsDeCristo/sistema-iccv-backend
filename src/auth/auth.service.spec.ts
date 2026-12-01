@@ -18,6 +18,9 @@ async function logar(
     senhaDigitada = 'senha-certa',
     falhas = [] as Date[],
     senhaTrocadaEm = null as Date | null,
+    liberadoEm = null as Date | null,
+    travadaEm = null as Date | null,
+    contexto = undefined as any,
   } = {},
   tentativas: any[] = [],
 ) {
@@ -28,6 +31,8 @@ async function logar(
     role,
     password: await bcrypt.hash(senha, 4),
     passwordChangedAt: senhaTrocadaEm,
+    loginUnlockedAt: liberadoEm,
+    passwordResetRequiredAt: travadaEm,
     churchRoles: vinculos.map(({ status, role: perfil }, i) => ({
       role: perfil,
       church: { id: `igreja-${i}`, name: `Igreja ${i}`, status },
@@ -47,6 +52,9 @@ async function logar(
           ),
         };
       }),
+      update: jest.fn(async ({ data }: any) =>
+        tentativas.push({ conta: data }),
+      ),
     },
     loginAttempt: {
       findFirst: jest.fn().mockResolvedValue(null),
@@ -62,7 +70,7 @@ async function logar(
 
   const users = new UserService(prisma as any, {} as any, {} as any);
   const auth = new AuthService(users, {} as any, prisma as any);
-  return auth.validateUser('123', senhaDigitada);
+  return auth.validateUser('123', senhaDigitada, contexto);
 }
 
 describe('AuthService — login de quem administra igreja', () => {
@@ -126,22 +134,121 @@ describe('AuthService — conta bloqueada', () => {
 });
 
 describe('AuthService — freio de senha errada', () => {
-  // cinco erros nos últimos 5 minutos: bloqueia por 15
-  const minutosAtras = (m: number) => new Date(Date.now() - m * 60000);
-  const falhas = [1, 2, 3, 4, 5].map(minutosAtras);
+  const segundosAtras = (sg: number) => new Date(Date.now() - sg * 1000);
+  /** `n` falhas, uma por minuto, a mais nova há `ultimaHa` segundos */
+  const falhasAte = (n: number, ultimaHa: number) =>
+    Array.from({ length: n }, (_, i) => segundosAtras(ultimaHa + i * 60));
+  const erroDe = (p: Promise<any>) => p.then(() => null).catch((e) => e);
 
-  it('5 senhas erradas: bloqueia mesmo com a senha certa', async () => {
-    const erro = await logar(Role.USER, [], { falhas })
-      .then(() => null)
-      .catch((e) => e);
+  it('3ª falha há 10 s: bloqueado mesmo com a senha certa', async () => {
+    const erro = await erroDe(
+      logar(Role.USER, [], { falhas: falhasAte(3, 10) }),
+    );
     expect(erro.getStatus()).toBe(429);
+    expect(erro.getResponse()).toMatchObject({ captchaRequired: true });
+  });
+
+  it('errar a 3ª: bloqueia 30 s', async () => {
+    const erro = await erroDe(
+      logar(Role.USER, [], { falhas: falhasAte(2, 60), senhaDigitada: 'x' }),
+    );
+    expect(erro.getStatus()).toBe(429);
+    expect(erro.getResponse().message).toContain('30 segundos');
+  });
+
+  it('errar a 4ª: só pede captcha', async () => {
+    const erro = await erroDe(
+      logar(Role.USER, [], { falhas: falhasAte(3, 60), senhaDigitada: 'x' }),
+    );
+    expect(erro.getStatus()).toBe(401);
+    expect(erro.getResponse()).toMatchObject({ captchaRequired: true });
+  });
+
+  it('errar a 6ª: bloqueia 5 min', async () => {
+    const erro = await erroDe(
+      logar(Role.USER, [], { falhas: falhasAte(5, 60), senhaDigitada: 'x' }),
+    );
+    expect(erro.getStatus()).toBe(429);
+    expect(erro.getResponse().message).toContain('5 minutos');
+  });
+
+  it('errar a 9ª: trava até redefinir e grava na conta', async () => {
+    const tentativas: any[] = [];
+    const erro = await erroDe(
+      logar(
+        Role.USER,
+        [],
+        { falhas: falhasAte(8, 400), senhaDigitada: 'x' },
+        tentativas,
+      ),
+    );
+    expect(erro.getStatus()).toBe(403);
+    expect(erro.getResponse()).toMatchObject({ code: 'REDEFINIR_SENHA' });
+    expect(tentativas).toContainEqual({
+      conta: { passwordResetRequiredAt: expect.any(Date) },
+    });
+  });
+
+  it('9 falhas sem a trava gravada (paralelo): recusa e grava', async () => {
+    const tentativas: any[] = [];
+    const erro = await erroDe(
+      logar(Role.USER, [], { falhas: falhasAte(9, 400) }, tentativas),
+    );
+    expect(erro.getStatus()).toBe(403);
+    expect(tentativas).toContainEqual({
+      conta: { passwordResetRequiredAt: expect.any(Date) },
+    });
+  });
+
+  it('travada: recusa a senha certa', async () => {
+    const erro = await erroDe(
+      logar(Role.USER, [], { travadaEm: segundosAtras(3600) }),
+    );
+    expect(erro.getStatus()).toBe(403);
+  });
+
+  it('travada, mas redefiniu depois: entra', async () => {
+    const user = await logar(Role.USER, [], {
+      travadaEm: segundosAtras(3600),
+      senhaTrocadaEm: segundosAtras(60),
+    });
+    expect(user.id).toBe('u1');
   });
 
   it('senha redefinida depois dos erros: entra com a nova', async () => {
     const user = await logar(Role.USER, [], {
-      falhas,
-      senhaTrocadaEm: minutosAtras(0.5),
+      falhas: falhasAte(3, 10),
+      senhaTrocadaEm: segundosAtras(5),
     });
     expect(user.id).toBe('u1');
+  });
+
+  it('super admin liberou depois dos erros: entra', async () => {
+    const user = await logar(Role.USER, [], {
+      falhas: falhasAte(3, 10),
+      liberadoEm: segundosAtras(5),
+    });
+    expect(user.id).toBe('u1');
+  });
+
+  describe('captcha a partir da 3ª', () => {
+    const segredo = process.env.TURNSTILE_SECRET_KEY;
+    beforeAll(() => (process.env.TURNSTILE_SECRET_KEY = 'chave'));
+    afterAll(() => (process.env.TURNSTILE_SECRET_KEY = segredo));
+
+    it('sem token: pede o captcha', async () => {
+      const erro = await erroDe(
+        logar(Role.USER, [], { falhas: falhasAte(3, 60) }),
+      );
+      expect(erro.getResponse()).toMatchObject({ captchaRequired: true });
+    });
+
+    it('widget não carregou no aparelho: entra', async () => {
+      const user = await logar(Role.USER, [], {
+        falhas: falhasAte(3, 60),
+        contexto: { captchaFalhou: true },
+      });
+      expect(user.id).toBe('u1');
+    });
   });
 });

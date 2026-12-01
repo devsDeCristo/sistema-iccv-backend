@@ -220,6 +220,14 @@ export class UserController {
     return this.userService.desbloquear(id, req.user.userId);
   }
 
+  @ApiOperation({ summary: 'Libera o login travado por senha errada' })
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...SUPER_ADMIN_ROLES)
+  @Delete(':id/login-lock')
+  async liberarLogin(@Param('id') id: string) {
+    return this.userService.liberarLogin(id);
+  }
+
   @ApiOperation({
     summary: 'Exclui a conta de vez (só dev, só conta sem histórico)',
   })
