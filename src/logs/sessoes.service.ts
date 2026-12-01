@@ -9,8 +9,8 @@ import { encerrarSessoes } from 'src/auth/sessoes';
 import { abasAbertas } from 'src/auth/presenca';
 import {
   CPFS_INEXISTENTES_PARA_CAPTCHA,
-  FALHAS_PARA_BLOQUEIO,
-  JANELA_MS,
+  FALHAS_PARA_REDEFINIR,
+  loginsBloqueados,
 } from 'src/auth/protecao-de-login';
 import { descreverDispositivo } from './dispositivo';
 import {
@@ -354,15 +354,8 @@ export class SessoesService {
           _count: { _all: true },
           having: { ip: { _count: { gte: CPFS_INEXISTENTES_PARA_CAPTCHA } } },
         }),
-        this.prisma.loginAttempt.groupBy({
-          by: ['document'],
-          where: {
-            reason: LoginFailureReason.WRONG_PASSWORD,
-            createdAt: { gte: new Date(agora - JANELA_MS) },
-          },
-          _count: { _all: true },
-          having: { document: { _count: { gte: FALHAS_PARA_BLOQUEIO } } },
-        }),
+        // a mesma conta da tela de Usuários: bloqueio por tempo ou trava da 9ª
+        loginsBloqueados(this.prisma),
         this.prisma.loginAttempt.groupBy({
           by: ['userId'],
           where: {
@@ -408,17 +401,26 @@ export class SessoesService {
         detalhe: `${v.ip} tentou ${v._count._all} documentos sem cadastro em 24h.`,
       });
     }
-    if (travados.length) {
-      alertas.push({
-        nivel: 'media',
-        tipo: 'login_travado',
-        titulo: 'Logins travados por senha errada agora',
-        detalhe: `${
-          travados.length
-        } documento(s) com ${FALHAS_PARA_BLOQUEIO}+ erros nos últimos ${
-          JANELA_MS / 60000
-        } min: ${travados.map((t) => t.document).join(', ')}.`,
-      });
+    for (const [userId, { ate, exigeRedefinicao }] of travados) {
+      alertas.push(
+        exigeRedefinicao
+          ? {
+              nivel: 'alta',
+              tipo: 'login_travado',
+              titulo: 'Login travado até redefinir a senha',
+              detalhe: `${FALHAS_PARA_REDEFINIR} senhas erradas seguidas: só entra redefinindo a senha ou com a liberação na tela de Usuários.`,
+              userId,
+            }
+          : {
+              nivel: 'media',
+              tipo: 'login_travado',
+              titulo: 'Login bloqueado por senha errada agora',
+              detalhe: `Bloqueado por mais ${Math.ceil(
+                (ate!.getTime() - agora) / 60000,
+              )} min.`,
+              userId,
+            },
+      );
     }
     for (const f of foraDeSessao) {
       alertas.push({

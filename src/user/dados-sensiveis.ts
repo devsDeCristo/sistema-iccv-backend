@@ -88,6 +88,8 @@ export function aplicarConsentimento(
 export const CAMPOS_DA_CONTA = [
   'password',
   'passwordChangedAt',
+  'loginUnlockedAt',
+  'passwordResetRequiredAt',
   'sensitiveConsentAt',
   'titheAmount',
   'block',

@@ -17,11 +17,11 @@ import { eventosDoTesoureiro } from './tesoureiro-do-evento';
 import { eventosDoAdmin } from './admin-do-evento';
 import {
   captchaValido,
-  FALHAS_PARA_BLOQUEIO,
-  FALHAS_PARA_CAPTCHA,
   CPFS_INEXISTENTES_PARA_CAPTCHA,
   JANELA_MS,
+  situacaoDoDocumento,
   situacaoDoLogin,
+  umaTentativaPorVez,
 } from './protecao-de-login';
 import { modulosDa } from 'src/planos/modulos';
 import { contaBloqueadaNaSessao, contaBloqueadaNoLogin } from './bloqueio';
@@ -34,20 +34,42 @@ export type ContextoDeLogin = {
   userAgent?: string | null;
   /** token do captcha (Cloudflare Turnstile), quando a tela precisou mostrar o desafio */
   captchaToken?: string;
+  /** o widget do captcha não carregou no aparelho (ver `validateUser`) */
+  captchaFalhou?: boolean;
 };
 
-/** "15 minutos", "1 minuto" — o tempo que falta, arredondado para cima. */
-function minutosAte(data: Date): string {
-  const minutos = Math.max(1, Math.ceil((data.getTime() - Date.now()) / 60000));
+/** "30 segundos", "5 minutos" — o tempo que falta, arredondado para cima. */
+function tempoAte(data: Date): string {
+  const segundos = Math.max(1, Math.ceil((data.getTime() - Date.now()) / 1000));
+  if (segundos < 60)
+    return `${segundos} ${segundos === 1 ? 'segundo' : 'segundos'}`;
+  const minutos = Math.ceil(segundos / 60);
   return `${minutos} ${minutos === 1 ? 'minuto' : 'minutos'}`;
 }
 
+/** O bloqueio por tempo. Depois dele, toda tentativa pede captcha */
 function loginBloqueado(ate: Date, mensagem: string) {
   return new HttpException(
-    { message: mensagem, bloqueadoAte: ate.toISOString() },
+    {
+      message: mensagem,
+      bloqueadoAte: ate.toISOString(),
+      captchaRequired: true,
+    },
     HttpStatus.TOO_MANY_REQUESTS,
   );
 }
+
+/** 9ª senha errada: só entra de novo redefinindo a senha */
+const CODIGO_REDEFINIR_SENHA = 'REDEFINIR_SENHA';
+const exigeRedefinirSenha = () =>
+  new HttpException(
+    {
+      message:
+        'Por segurança, depois de tantas tentativas com senha errada, é preciso redefinir a senha para entrar.',
+      code: CODIGO_REDEFINIR_SENHA,
+    },
+    HttpStatus.FORBIDDEN,
+  );
 
 @Injectable()
 export class AuthService {
@@ -149,13 +171,28 @@ export class AuthService {
     password: string,
     contexto?: ContextoDeLogin,
   ): Promise<any> {
+    return umaTentativaPorVez(document, () =>
+      this.conferirLogin(document, password, contexto),
+    );
+  }
+
+  private async conferirLogin(
+    document: string,
+    password: string,
+    contexto?: ContextoDeLogin,
+  ): Promise<any> {
     // a checagem vem antes de tudo: bloqueado nem chega a conferir a senha
     const situacao = await this.situacao(document);
+
+    if (situacao.exigeRedefinicao) {
+      if (situacao.gravarTrava) await this.travarAteRedefinir(situacao.userId!);
+      throw exigeRedefinirSenha();
+    }
 
     if (situacao.bloqueadoAte) {
       throw loginBloqueado(
         situacao.bloqueadoAte,
-        `Muitas tentativas de login com senha errada. Tente novamente em ${minutosAte(
+        `Muitas tentativas de login com senha errada. Tente novamente em ${tempoAte(
           situacao.bloqueadoAte,
         )}.`,
       );
@@ -167,8 +204,14 @@ export class AuthService {
       (await this.cpfsInexistentesDoIp(contexto?.ip)) >=
       CPFS_INEXISTENTES_PARA_CAPTCHA;
 
+    // o widget não carregou no aparelho: no freio de senha errada passa, que
+    // os degraus do bloqueio seguram (e a 9ª falha trava). Na varredura não há
+    // bloqueio atrás — um script só diria que falhou —, então o token é exigido
+    const dispensado = !!contexto?.captchaFalhou && !varredura;
+
     if (
       (situacao.exigeCaptcha || varredura) &&
+      !dispensado &&
       !(await captchaValido(contexto?.captchaToken, contexto?.ip))
     ) {
       throw new UnauthorizedException({
@@ -227,75 +270,43 @@ export class AuthService {
       contexto,
     });
 
-    // a falha de agora conta: é ela que pode pedir o captcha ou bloquear
-    const falhas = situacao.falhas + 1;
+    // a falha de agora conta: é ela que pode pedir o captcha, bloquear ou travar
+    const falhas = [new Date(), ...situacao.falhas];
+    const depois = situacaoDoLogin(falhas);
 
-    if (falhas >= FALHAS_PARA_BLOQUEIO) {
+    if (depois.exigeRedefinicao) {
+      await this.travarAteRedefinir(user.id);
+      throw exigeRedefinirSenha();
+    }
+
+    if (depois.bloqueadoAte) {
       throw loginBloqueado(
-        new Date(Date.now() + JANELA_MS),
-        `Você errou a senha ${falhas} vezes. Por segurança, o login foi bloqueado por ${
-          JANELA_MS / 60000
-        } minutos.`,
+        depois.bloqueadoAte,
+        `Você errou a senha ${
+          falhas.length
+        } vezes. Por segurança, o login foi bloqueado por ${tempoAte(
+          depois.bloqueadoAte,
+        )}.`,
       );
     }
 
     throw new UnauthorizedException({
       message: 'Credenciais inválidas',
-      captchaRequired: falhas >= FALHAS_PARA_CAPTCHA,
+      captchaRequired: depois.exigeCaptcha,
     });
   }
 
-  /**
-   * Senhas erradas deste documento desde o último acerto ou a última troca de
-   * senha, nas duas últimas janelas — ver `protecao-de-login.ts`.
-   *
-   * A troca conta porque a tela do bloqueio manda usar "Esqueci minha senha":
-   * sem isso, quem redefinia continuava bloqueado com a senha nova.
-   */
-  private async situacao(document: string) {
-    const desde = new Date(Date.now() - 2 * JANELA_MS);
-
-    const [ultimoAcerto, usuario] = await Promise.all([
-      this.prisma.loginAttempt.findFirst({
-        where: { document, success: true, createdAt: { gte: desde } },
-        orderBy: { createdAt: 'desc' },
-        select: { createdAt: true },
-      }),
-      document
-        ? this.prisma.user.findUnique({
-            where: { cpf: document },
-            select: { passwordChangedAt: true },
-          })
-        : null,
-    ]);
-
-    const marco = new Date(
-      Math.max(
-        desde.getTime(),
-        ultimoAcerto?.createdAt.getTime() ?? 0,
-        usuario?.passwordChangedAt?.getTime() ?? 0,
-      ),
-    );
-
-    const falhas = await this.prisma.loginAttempt.findMany({
-      where: {
-        document,
-        reason: LoginFailureReason.WRONG_PASSWORD,
-        createdAt: { gt: marco },
-      },
-      orderBy: { createdAt: 'desc' },
-      select: { createdAt: true },
+  /** 9ª senha errada: só sai com a senha redefinida ou a liberação */
+  private travarAteRedefinir(userId: string) {
+    return this.prisma.user.update({
+      where: { id: userId },
+      data: { passwordResetRequiredAt: new Date() },
     });
+  }
 
-    const datas = falhas.map((falha) => falha.createdAt);
-    const agora = new Date();
-
-    return {
-      ...situacaoDoLogin(datas, agora),
-      // falhas que ainda contam para a próxima decisão: as da janela atual
-      falhas: datas.filter((d) => d.getTime() > agora.getTime() - JANELA_MS)
-        .length,
-    };
+  /** A situação do login deste documento — ver `protecao-de-login.ts` */
+  private situacao(document: string) {
+    return situacaoDoDocumento(this.prisma, document);
   }
 
   /**

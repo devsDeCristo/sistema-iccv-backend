@@ -43,14 +43,24 @@ export class AuthController {
         password: { type: 'string', example: 'password123' },
         captchaToken: {
           type: 'string',
-          description: 'Token do Cloudflare Turnstile, exigido depois de 2 senhas erradas',
+          description:
+            'Token do Cloudflare Turnstile, exigido a partir da 3ª senha errada',
+        },
+        captchaFalhou: {
+          type: 'boolean',
+          description: 'O widget do captcha não carregou no aparelho',
         },
       },
     },
   })
   async login(
     @Body()
-    loginDto: { document: string; password: string; captchaToken?: string },
+    loginDto: {
+      document: string;
+      password: string;
+      captchaToken?: string;
+      captchaFalhou?: boolean;
+    },
     @Req() req: any,
   ) {
     // de onde veio a tentativa: é o que separa "alguém errou a senha duas
@@ -62,6 +72,7 @@ export class AuthController {
         ip: req.ip,
         userAgent: req.headers?.['user-agent'],
         captchaToken: loginDto.captchaToken,
+        captchaFalhou: loginDto.captchaFalhou === true,
       },
     );
     this.logger.debug(

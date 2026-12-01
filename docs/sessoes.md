@@ -222,7 +222,7 @@ Wi-Fi para 4G no meio da sessão.
 | `senha_errada` | médio (3+) / alto (10+) | senhas erradas da pessoa em 24h |
 | `ip_varias_contas` | médio (3+) / alto (10+) | um IP errou a senha de várias contas em 24h |
 | `varredura_cpf` | alto | um IP tentou `CPFS_INEXISTENTES_PARA_CAPTCHA`+ documentos sem cadastro em 24h |
-| `login_travado` | médio | documentos com `FALHAS_PARA_BLOQUEIO`+ erros nos últimos 15 min |
+| `login_travado` | médio / alto | conta com o login bloqueado por tempo agora (médio) ou travada até redefinir a senha (alto) — `loginsBloqueados` |
 | `bloqueada_tentou` | médio | conta bloqueada entrou com a senha certa em 24h |
 | `captcha_desligado` | alto | produção sem `TURNSTILE_SECRET_KEY` |
 

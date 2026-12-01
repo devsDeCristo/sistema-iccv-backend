@@ -55,6 +55,7 @@ import { historicoDaConta } from './exclusao';
 import { notificarPedidoDeMembro } from 'src/notificacoes/notificar';
 import { caminhosDosCurriculos } from 'src/oportunidades/formulario';
 import { apagarDoBucket } from 'src/oportunidades/bucket';
+import { loginsBloqueados } from 'src/auth/protecao-de-login';
 
 /** A senha de quem é cadastrado pelo painel, até a pessoa redefinir */
 const SENHA_PADRAO =
@@ -417,7 +418,15 @@ export class UserService {
     // Até 30/11/2026 o admin de evento recebia CPF, saúde e dízimo de toda a
     // igreja por aqui.
     if (isSuperAdmin(requester)) {
-      return users.map((user) => paraLista(user, true));
+      const travados = await loginsBloqueados(this.prisma);
+      return users.map((user) => ({
+        ...paraLista(user, true),
+        // o `block` sai de toda lista, menos desta: o include acima só o
+        // traz para o super admin
+        block: user.block,
+        loginBloqueadoAte: travados.get(user.id)?.ate ?? null,
+        loginExigeRedefinicao: !!travados.get(user.id)?.exigeRedefinicao,
+      }));
     }
     return users.map((user) => ({
       id: user.id,
@@ -1111,6 +1120,23 @@ export class UserService {
     await this.prisma.userBlock.deleteMany({ where: { userId: alvoId } });
 
     return { message: 'Conta desbloqueada' };
+  }
+
+  /**
+   * Solta o login travado por senha errada — o bloqueio por tempo e a trava da
+   * 9ª falha: as falhas de antes de agora deixam de contar (ver
+   * `situacaoDoDocumento`).
+   */
+  async liberarLogin(alvoId: string) {
+    // sem a trava do bloqueio de conta: liberar só deixa tentar de novo, e um
+    // super admin travado precisa que outro o solte
+    const { count } = await this.prisma.user.updateMany({
+      where: { id: alvoId },
+      data: { loginUnlockedAt: new Date() },
+    });
+    if (!count) throw new NotFoundException('Usuário não encontrado');
+
+    return { message: 'Login liberado' };
   }
 
   /**
