@@ -37,7 +37,7 @@ Dar a um membro o perfil de admin ou tesouraria na igreja não é rota daqui: é
 | Rota                             | O que faz                                                                                                                                       |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET membros`                    | Membros (com família e `perfil`: o perfil na igreja, 2 admin, 3 tesouraria ou nulo), famílias (com quantos membros) e pedidos pendentes         |
-| `GET membros/busca?busca=`       | Busca quem colocar como membro                                                                                                                  |
+| `GET membros/busca?busca=`       | Busca quem colocar como membro. Também a do "Nova Inscrição" do evento: aceita o admin de evento desta igreja (`@AceitaAdminDoEvento`)          |
 | `POST membros`                   | `{ userId }`: coloca como membro. 409 se já é daqui ou de outra igreja ("Esta pessoa é membro de X. Quem administra lá precisa tirá-la antes.") |
 | `POST membros/:userId/aceitar`   | Aceita o pedido da inscrição                                                                                                                    |
 | `POST membros/:userId/recusar`   | Recusa o pedido (a pessoa continua com o cadastro)                                                                                              |
@@ -49,7 +49,7 @@ Dar a um membro o perfil de admin ou tesouraria na igreja não é rota daqui: é
 
 ## Busca de pessoas
 
-`filtroDaBusca`: o **CPF completo** (11 dígitos, com ou sem máscara), ou **pelo menos dois nomes** (cada um com 2+ letras), todos presentes no nome completo, sem diferenciar maiúsculas ("maria souza" acha "Maria Aparecida Souza"). Um nome só não busca: o sistema é de todas as igrejas, e "Maria" traria metade do cadastro. Volta no máximo 20, com nome, foto, CPF pela metade e a situação: membro de qual igreja, se pediu para entrar nesta, ou a igreja que escreveu em "Outra".
+`termosDaBusca`: o **CPF completo** (11 dígitos, com ou sem máscara), ou **pelo menos dois nomes** (cada um com 2+ letras), todos presentes no nome completo, sem diferenciar maiúsculas nem acento ("maria souza" acha "Maria Aparecida Souza"; "livia araujo" acha "Lívia Araújo"). O Prisma não ignora acento e o `unaccent` não está instalado: os nomes vão por SQL (`idsPeloNome`, com o `translate` de `src/utils/semAcento.ts`, o mesmo da planilha de dízimos), com `strpos` para `%` e `_` digitados não virarem curinga. Um nome só não busca: o sistema é de todas as igrejas, e "Maria" traria metade do cadastro. Volta no máximo 20, com nome, foto, CPF pela metade e a situação: membro de qual igreja, se pediu para entrar nesta, ou a igreja que escreveu em "Outra".
 
 ## Auditoria
 

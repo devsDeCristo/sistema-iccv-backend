@@ -64,9 +64,11 @@ export class MembrosController {
 
   @ApiOperation({
     summary: 'Busca pessoas para colocar como membro',
-    description: 'CPF completo ou pelo menos dois nomes. CPF volta mascarado.',
+    description:
+      'CPF completo ou pelo menos dois nomes. CPF volta mascarado. Também serve ao "adicionar inscrito" do evento, por isso o admin de evento desta igreja entra.',
   })
   @Get('membros/busca')
+  @AceitaAdminDoEvento()
   buscar(@Param('churchId') churchId: string, @Query() q: BuscarPessoasQuery) {
     return this.service.buscar(churchId, q.busca);
   }

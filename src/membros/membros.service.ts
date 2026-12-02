@@ -7,6 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { AtualizarFamiliaDto, CriarFamiliaDto } from './membros.dto';
+import { nomeSemAcentoSql, semAcento } from 'src/utils/semAcento';
 import {
   encerrarPedidoDeMembro,
   notificarRespostaDoPedido,
@@ -27,27 +28,23 @@ export const cpfMascarado = (cpf: string) =>
 
 /**
  * Como a busca de pessoas entende o texto: CPF completo, ou pelo menos dois
- * nomes (cada um com 2+ letras), todos presentes no nome completo. Um nome só
- * ("Maria") traria metade do cadastro do sistema — e o sistema é de todas as
- * igrejas.
+ * nomes (cada um com 2+ letras), todos presentes no nome completo — sem acento
+ * dos dois lados, "livia" acha "Lívia". Um nome só ("Maria") traria metade do
+ * cadastro do sistema — e o sistema é de todas as igrejas.
  *
  * `null`: o texto ainda não é uma busca válida.
  */
-export function filtroDaBusca(texto: string): Prisma.UserWhereInput | null {
+export function termosDaBusca(
+  texto: string,
+): { cpf: string } | { nomes: string[] } | null {
   const digitos = texto.replace(/\D/g, '');
   if (digitos.length === 11) return { cpf: digitos };
 
-  const nomes = texto
+  const nomes = semAcento(texto)
     .trim()
     .split(/\s+/)
     .filter((nome) => nome.replace(/\d/g, '').length >= 2);
-  if (nomes.length < 2) return null;
-
-  return {
-    AND: nomes.map((nome) => ({
-      fullName: { contains: nome, mode: 'insensitive' as const },
-    })),
-  };
+  return nomes.length < 2 ? null : { nomes };
 }
 
 /**
@@ -115,11 +112,14 @@ export class MembrosService {
    * que escreveu em "Outra" na inscrição.
    */
   async buscar(churchId: string, busca: string) {
-    const filtro = filtroDaBusca(busca);
-    if (!filtro) return [];
+    const termos = termosDaBusca(busca);
+    if (!termos) return [];
 
     const pessoas = await this.prisma.user.findMany({
-      where: filtro,
+      where:
+        'cpf' in termos
+          ? { cpf: termos.cpf }
+          : { id: { in: await this.idsPeloNome(termos.nomes) } },
       select: {
         id: true,
         fullName: true,
@@ -142,6 +142,24 @@ export class MembrosService {
       pediuEsta: p.requestedChurchId === churchId,
       outraIgreja: p.otherChurchName,
     }));
+  }
+
+  /**
+   * Quem tem todos os nomes no nome completo, sem acento. O Prisma não ignora
+   * acento, daí o SQL; `strpos` em vez de `LIKE` para `%` e `_` digitados não
+   * virarem curinga.
+   *
+   * ponytail: varre a tabela de usuários a cada busca; com muitos milhares,
+   * um índice de trigramas sobre o nome sem acento.
+   */
+  private async idsPeloNome(nomes: string[]) {
+    const todos = Prisma.join(
+      nomes.map((nome) => Prisma.sql`strpos(${nomeSemAcentoSql}, ${nome}) > 0`),
+      ' AND ',
+    );
+    const linhas = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "users" WHERE ${todos} ORDER BY "fullName" LIMIT 20`;
+    return linhas.map((linha) => linha.id);
   }
 
   /** Coloca como membro. Quem já é membro de outra igreja não entra. */

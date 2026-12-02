@@ -16,9 +16,7 @@ import {
   palavrasDoNome,
 } from './planilha';
 import { LinhaDaPlanilhaDto } from './dto/tesouraria.dto';
-
-const COM_ACENTO = 'áàâãäéèêëíìîïóòôõöúùûüçñ';
-const SEM_ACENTO = 'aaaaaeeeeiiiiooooouuuucn';
+import { nomeSemAcentoSql } from 'src/utils/semAcento';
 
 const CANDIDATO = {
   id: true,
@@ -100,8 +98,7 @@ export class PlanilhaService {
     if (!palavras) return [];
     const acertos = Prisma.join(
       palavras.map(
-        (p) =>
-          Prisma.sql`(translate(lower("fullName"), ${COM_ACENTO}, ${SEM_ACENTO}) ~ ${`\\m${p}\\M`})::int`,
+        (p) => Prisma.sql`(${nomeSemAcentoSql} ~ ${`\\m${p}\\M`})::int`,
       ),
       ' + ',
     );
