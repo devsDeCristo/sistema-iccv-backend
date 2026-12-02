@@ -25,6 +25,7 @@ import {
   PrismaService,
 } from '../prisma';
 import {
+  ClonarEventoDto,
   EventDto,
   ProductPurchaseDto,
   GuardianApprovalDto,
@@ -76,6 +77,7 @@ import { contaBloqueadaNaSessao } from 'src/auth/bloqueio';
 import { MailService } from 'src/mail/mail.service';
 import * as path from 'path';
 import {
+  copiarNoStorage,
   resolveDocumentExtension,
   resolveImageExtension,
   uploadImageFirebase,
@@ -1989,6 +1991,137 @@ export class EventService {
       );
       throw new InternalServerErrorException();
     }
+  }
+
+  /**
+   * Um evento novo com as configurações de outro: dados e textos, grupos e
+   * ingressos, loja, certificado e a estrutura de quartos, equipes e
+   * transportes — vazia. Inscrições, lista de espera, pagamentos, check-in,
+   * notícias e tesouraria ficam no original. A equipe do evento (admins e
+   * tesoureiros) também fica: entrar nela dispara e-mail de acesso, e clonar
+   * não deve avisar ninguém — quem precisar é posto na edição.
+   *
+   * Passa pelo `create`, e com ele pelas mesmas travas: só quem administra a
+   * igreja do original (ou o super admin) clona, o plano precisa ter Eventos e
+   * o nome não pode repetir. Nasce inativo: ninguém é avisado de um evento que
+   * o admin ainda vai revisar. As janelas de inscrição dos grupos andam junto
+   * com o início: o lote que abria 30 dias antes continua abrindo 30 dias antes.
+   */
+  async clonar(idOrigem: string, dto: ClonarEventoDto, requesterId: string) {
+    const origem = await this.prisma.event.findUnique({
+      where: { id: idOrigem },
+      include: {
+        groupRoles: { include: { roles: true } },
+        products: { include: { variants: true } },
+        certConfig: true,
+        bedrooms: true,
+        Team: true,
+        transports: true,
+      },
+    });
+    if (!origem) throw new NotFoundException('Evento não encontrado');
+
+    const deslocamento =
+      new Date(dto.startDate).getTime() - origem.startDate.getTime();
+    const mover = (data: Date | null) =>
+      data && new Date(data.getTime() + deslocamento).toISOString();
+
+    const {
+      coverUrl,
+      logoUrl,
+      logoUrlInverted,
+      minorTermUrl = null,
+      ...dados
+    } = (origem.data ?? {}) as Record<string, any>;
+
+    const novo = await this.create(
+      {
+        name: dto.name,
+        startDate: dto.startDate,
+        endDate: dto.endDate,
+        type: origem.type,
+        status: EventStatus.INACTIVE,
+        groupLink: origem.groupLink,
+        churchId: origem.churchId,
+        data: dados,
+        groupRoles: origem.groupRoles.map((grupo) => ({
+          name: grupo.name,
+          capacity: grupo.capacity,
+          link: grupo.link,
+          active: grupo.active,
+          opensAt: mover(grupo.opensAt),
+          closesAt: mover(grupo.closesAt),
+          roles: grupo.roles.map(({ price, description }) => ({
+            price,
+            description,
+          })),
+        })),
+        products: origem.products.map((produto) => ({
+          name: produto.name,
+          description: produto.description,
+          price: produto.price,
+          images: produto.images,
+          variants: produto.variants.map(({ name, stock }) => ({
+            name,
+            stock,
+          })),
+        })),
+        certificate: origem.certConfig && {
+          enabled: origem.certConfig.enabled,
+          workload: origem.certConfig.workload,
+          signers: origem.certConfig.signers,
+        },
+      } as unknown as EventDto,
+      requesterId,
+    );
+
+    // a capa e a logo ganham cópia própria no Storage (ver `copiarNoStorage`)
+    const de = `events/${origem.id}/`;
+    const para = `events/${novo.id}/`;
+    const [capa, logo, logoInvertida] = await Promise.all(
+      [coverUrl, logoUrl, logoUrlInverted].map((url) =>
+        copiarNoStorage(url, de, para),
+      ),
+    );
+
+    const estrutura = (itens: typeof origem.bedrooms) =>
+      itens.map(({ name, capacity, note, tag, groupTags }) => ({
+        eventId: novo.id,
+        name,
+        capacity,
+        note,
+        tag,
+        groupTags,
+      }));
+
+    const [atualizado] = await this.prisma.$transaction([
+      this.prisma.event.update({
+        where: { id: novo.id },
+        data: {
+          data: {
+            ...(novo.data as Prisma.JsonObject),
+            coverUrl: capa,
+            logoUrl: logo,
+            logoUrlInverted: logoInvertida,
+            minorTermUrl,
+          },
+        },
+      }),
+      this.prisma.bedrooms.createMany({ data: estrutura(origem.bedrooms) }),
+      this.prisma.transport.createMany({
+        data: estrutura(origem.transports),
+      }),
+      this.prisma.team.createMany({
+        data: origem.Team.map(({ name, capacity, note }) => ({
+          eventId: novo.id,
+          name,
+          capacity,
+          note,
+        })),
+      }),
+    ]);
+
+    return atualizado;
   }
 
   async findInsightsEvents(requesterId?: string) {

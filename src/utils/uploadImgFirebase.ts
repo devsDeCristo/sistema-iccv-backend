@@ -94,3 +94,41 @@ export async function uploadImageFirebase(
     path,
   };
 }
+
+/**
+ * Copia no Storage um arquivo que mora em `de` para o mesmo nome em `para`
+ * (ex.: `events/<id antigo>/` → `events/<id novo>/`) e devolve a URL da cópia.
+ *
+ * Na clonagem de evento a capa e a logo não podem ser a mesma URL do original:
+ * o caminho é fixo e sobrescrito a cada upload, então trocar a capa de um
+ * trocaria a do outro.
+ *
+ * URL vazia volta nula; URL de fora do Storage, ou de fora de `de`, volta como
+ * está. Se a cópia falhar, também volta a original — imagem compartilhada é
+ * melhor que evento sem capa, e quem edita pode subir outra.
+ */
+export async function copiarNoStorage(
+  url: string | null | undefined,
+  de: string,
+  para: string,
+): Promise<string | null> {
+  if (!url) return null;
+
+  const achado = url.match(
+    /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/([^/]+)\/o\/([^?]+)/,
+  );
+  const origem = achado && decodeURIComponent(achado[2]);
+  if (!achado || !origem.startsWith(de)) return url;
+
+  const destino = para + origem.slice(de.length);
+  try {
+    const bucket = admin.storage().bucket(achado[1]);
+    await bucket.file(origem).copy(bucket.file(destino));
+  } catch {
+    return url;
+  }
+
+  return `https://firebasestorage.googleapis.com/v0/b/${
+    achado[1]
+  }/o/${encodeURIComponent(destino)}?alt=media&v=${Date.now()}`;
+}

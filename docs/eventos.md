@@ -197,6 +197,41 @@ A janela de abertura/fechamento de cada grupo (`active`, `opensAt`,
 `closesAt`) já está documentada em `docs/inscricao-em-grupos.md` — não é
 repetida aqui.
 
+## Clonar evento (`POST /events/:idEvent/clonar`)
+
+Cria um evento novo com as configurações de outro. O corpo traz só o que não
+pode repetir: `name`, `startDate` e `endDate`.
+
+| Vai para a cópia | Fica no original |
+| --- | --- |
+| Tipo, `groupLink` e todo o `data` (textos, local, cores, módulos, termo de inscrição, loja pública...) | Inscrições (`EventOnUsers`) |
+| Grupos e regras de inscrição (valores, vagas, link, ligado/desligado) | Lista de espera |
+| Produtos da loja, com fotos e variantes (o estoque recomeça: o vendido sai dos pagamentos, e o evento novo não tem nenhum) | Pagamentos e checkouts |
+| Certificado (ligado, carga horária, quem assina) | Check-ins |
+| Quartos, equipes e transportes — só a estrutura (nome, vagas, observação, tags), sem ninguém dentro | Notícias |
+| Capa, logo e logo invertida — copiadas no Storage para `events/<id novo>/` | Tesouraria |
+| Termo de autorização de menores (`minorTermUrl`, base64 no banco) | Equipe do evento (admins e tesoureiros): entrar nela dispara e-mail de acesso, e clonar não avisa ninguém |
+
+- **Passa pelo `create`:** as mesmas travas do cadastro — só quem administra a
+  igreja do original (ou super admin/dev) clona; o admin só daquele evento
+  passa pelo `EventTenantGuard`, mas o `create` recusa. O plano da igreja
+  precisa ter Eventos, e o nome não pode repetir (`409`).
+- **Nasce `INACTIVE`:** ninguém é notificado de um evento que o admin ainda vai
+  revisar.
+- **Janelas dos grupos:** `opensAt` e `closesAt` andam a mesma distância que o
+  início do evento (o lote que abria 30 dias antes continua abrindo 30 dias
+  antes).
+- **Imagens copiadas, não compartilhadas:** o caminho no Storage é fixo por
+  evento e sobrescrito a cada upload; com a mesma URL, trocar a capa de um
+  trocaria a do outro. Se a cópia falhar, fica a URL do original
+  (`copiarNoStorage`, em `src/utils/uploadImgFirebase.ts`).
+- **Links de WhatsApp vão junto** (do evento e de cada grupo): o admin revisa
+  na edição se o grupo da edição passada não deve ser reaproveitado.
+
+Arquivos: `src/event/event.service.ts` (método `clonar`),
+`src/event/clonar-evento.spec.ts`, `ClonarEventoDto` em
+`src/event/dto/event.dto.ts`.
+
 ## Exclusão do evento
 
 | Quem pode | Bloqueios |
@@ -222,6 +257,7 @@ Arquivo: `src/event/event.service.ts` (método `remove`), rota
 | `GET` | `/events/insights` | `ADMIN_AREA_ROLES` (+ tesouraria) | Números agregados, recortados pelas igrejas de quem pediu. |
 | `GET` | `/events/:id` | Qualquer autenticado | `?painel=true` restringe às igrejas administradas (fora disso, `404`); `?embedImages=true` inclui `logoBase64`/`coverBase64`, só para geração de PDF. |
 | `PUT` | `/events/:idEvent` | `ADMIN_ROLES` | Edita evento, grupos, produtos e imagens; só admin da igreja do evento (ou super admin, que também pode mover o evento de igreja). |
+| `POST` | `/events/:idEvent/clonar` | `ADMIN_ROLES` | Ver seção "Clonar evento". |
 | `DELETE` | `/events/:idEvent` | `Role.DEV` | Ver seção "Exclusão do evento". |
 
 Todas as rotas passam por `EventTenantGuard`, que resolve a igreja do

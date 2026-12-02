@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { EventService } from './event.service';
 import {
+  ClonarEventoDto,
   EventDto,
   ProductPurchaseDto,
   GuardianApprovalDto,
@@ -197,6 +198,21 @@ export class EventController {
     updateEventDto.coverFile = coverFile;
     updateEventDto.termFile = termFile;
     return this.eventService.update(id, updateEventDto, req.user?.userId);
+  }
+
+  @ApiOperation({
+    summary: 'Clonar evento',
+    description:
+      'Cria um evento novo, inativo, com as configurações do original — sem inscrições, lista de espera nem pagamentos. Só quem administra a igreja do original.',
+  })
+  @Roles(...ADMIN_ROLES)
+  @Post(':idEvent/clonar')
+  clonar(
+    @Param('idEvent') idEvent: string,
+    @Body() dto: ClonarEventoDto,
+    @Req() req: any,
+  ) {
+    return this.eventService.clonar(idEvent, dto, req.user.userId);
   }
 
   @ApiOperation({ summary: 'Get users by event' })

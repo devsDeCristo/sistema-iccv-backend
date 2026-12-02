@@ -490,3 +490,18 @@ export class GuardianApprovalDto {
   @IsString()
   reason?: string;
 }
+
+/** O que muda na cópia de um evento: o resto vem do original */
+export class ClonarEventoDto {
+  @ApiProperty({ example: 'Retiro 2027', description: 'Nome do evento novo' })
+  @IsString()
+  name: string;
+
+  @ApiProperty({ example: '2027-02-17', description: 'Início do evento novo' })
+  @IsDateString()
+  startDate: string;
+
+  @ApiProperty({ example: '2027-02-19', description: 'Fim do evento novo' })
+  @IsDateString()
+  endDate: string;
+}
