@@ -45,6 +45,7 @@ const aberta = () => ({
   lastIp: '1.1.1.1',
   lastUserAgent: 'UA',
   lastPath: null,
+  lastSeenAt: new Date(),
 });
 
 const ctx = { ip: '1.1.1.1', userAgent: 'UA' };
@@ -61,6 +62,14 @@ describe('sessões', () => {
     expect(db.escritas).toHaveLength(0);
     await conferirSessao(db as any, 's1', 'u1', ctx, t + RECONFERIR_MS);
     expect(db.escritas).toHaveLength(1);
+  });
+
+  it('voltando à memória, grava o último acesso se ele tem mais de 1 min', async () => {
+    const t = Date.now();
+    const db = banco({ ...aberta(), lastSeenAt: new Date(t - 30 * 60_000) });
+    await conferirSessao(db as any, 's1', 'u1', ctx, t);
+    expect(db.escritas).toHaveLength(1);
+    expect(db.escritas[0].lastSeenAt).toEqual(new Date(t));
   });
 
   it('IP novo grava na hora, sem esperar o minuto', async () => {
@@ -188,6 +197,7 @@ describe('sessões — corrida com o encerramento', () => {
     const recemAberta = (t: number) => ({
       ...aberta(),
       createdAt: new Date(t),
+      lastSeenAt: new Date(t),
       expiresAt: new Date(t + INATIVIDADE_MS),
     });
     const inativa = {

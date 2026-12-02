@@ -6,7 +6,11 @@ import {
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { encerrarSessoes } from 'src/auth/sessoes';
-import { abasAbertas } from 'src/auth/presenca';
+import {
+  ONLINE_NO_APP_MS,
+  abasAbertas,
+  versaoDaPresenca,
+} from 'src/auth/presenca';
 import {
   CPFS_INEXISTENTES_PARA_CAPTCHA,
   FALHAS_PARA_REDEFINIR,
@@ -25,12 +29,6 @@ import {
 } from './alertas-de-sessao';
 import { actionLabel, modelLabel, operationLabel } from './log-labels';
 
-/**
- * "Online" no site é ter aba aberta agora (socket de presença, ver
- * `src/auth/presenca.ts`). O app não abre socket: lá online é ter feito
- * requisição nos últimos 2 minutos.
- */
-const ONLINE_NO_APP_MS = 2 * 60 * 1000;
 const DIA_MS = 24 * 60 * 60 * 1000;
 // ponytail: o painel lê todas as sessões abertas (no máximo 24h de logins);
 // paginar no banco se passar de alguns milhares
@@ -109,15 +107,21 @@ export class SessoesService {
    * quantos devs estejam olhando. Só "esta é a sua sessão" muda por pedido.
    * Encerrar sessões limpa o cache, para o painel mostrar na hora.
    */
-  private emCache: { ate: number; dados: ReturnType<SessoesService['calcularPainel']> } | null = null;
+  private emCache: {
+    ate: number;
+    versao: number;
+    dados: ReturnType<SessoesService['calcularPainel']>;
+  } | null = null;
   // os alertas de login varrem 24h de tentativas: mudam devagar, 30 s basta
   private loginsEmCache: { ate: number; dados: Promise<Alerta[]> } | null = null;
 
   async painel(minhaSessao?: string) {
     const agora = Date.now();
-    if (!this.emCache || this.emCache.ate < agora) {
+    // aba abriu, fechou ou trocou de tela depois do cálculo: calcula de novo
+    const versao = versaoDaPresenca();
+    if (!this.emCache || this.emCache.ate < agora || this.emCache.versao !== versao) {
       const dados = this.calcularPainel();
-      this.emCache = { ate: agora + 2000, dados };
+      this.emCache = { ate: agora + 2000, versao, dados };
       // falhou: a próxima tela calcula de novo
       dados.catch(() => {
         if (this.emCache?.dados === dados) this.emCache = null;

@@ -13,6 +13,12 @@ import type { Namespace } from 'socket.io';
  */
 
 export const SALA_DO_MONITOR = 'monitor';
+
+/**
+ * "Online" no site é ter aba aberta agora (socket). O app não abre socket: lá
+ * online é ter feito requisição nos últimos 2 minutos.
+ */
+export const ONLINE_NO_APP_MS = 2 * 60 * 1000;
 export const salaDaSessao = (sid: string) => `sessao:${sid}`;
 
 export type Aba = {
@@ -28,6 +34,14 @@ export type Aba = {
 
 let ns: Namespace | null = null;
 let agendado: NodeJS.Timeout | null = null;
+let versao = 0;
+
+/**
+ * Anda a cada mudança avisada: o painel em cache calculado antes dela já não
+ * vale. Sem isso, o painel lido no recarregar da tela (antes da aba nova se
+ * identificar) ficava 2 s em cache e a própria aba aparecia offline.
+ */
+export const versaoDaPresenca = () => versao;
 
 export function definirPresenca(namespace: Namespace) {
   ns = namespace;
@@ -39,6 +53,7 @@ export function definirPresenca(namespace: Namespace) {
  * lugar nenhum e não custa nada.
  */
 export function avisarMonitor() {
+  versao++;
   if (!ns || agendado) return;
   agendado = setTimeout(() => {
     agendado = null;

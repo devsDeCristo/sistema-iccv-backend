@@ -1,7 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { LoginMethod, PrismaClient, SessionEndReason } from '@prisma/client';
 import { contaBloqueadaNaSessao } from './bloqueio';
-import { avisarMonitor, derrubarAbas } from './presenca';
+import { ONLINE_NO_APP_MS, avisarMonitor, derrubarAbas } from './presenca';
 import { requestContext } from 'src/context/request.context';
 
 /**
@@ -194,6 +194,7 @@ export async function conferirSessao(
         lastIp: true,
         lastUserAgent: true,
         lastPath: true,
+        lastSeenAt: true,
       },
     });
     if (!linha || linha.userId !== userId) throw sessaoEncerrada(null);
@@ -210,8 +211,12 @@ export async function conferirSessao(
       lastIp: linha.lastIp,
       lastUserAgent: linha.lastUserAgent,
       lastPath: linha.lastPath,
-      // acabou de ler: a escrita abaixo só acontece se algo mudou
-      conferidaEm: agora,
+      // o último acesso gravado, não a hora desta leitura: a sessão que volta
+      // à memória (API reiniciada, ou 10 min parada) grava o uso já nesta
+      // requisição. Com `agora`, só gravava se viesse outra 1 min depois, e
+      // no app (online = requisição nos últimos 2 min) quem usava menos que
+      // isso nunca aparecia online
+      conferidaEm: linha.lastSeenAt.getTime(),
       fimDoToken,
       expiraEm,
       expiraGravada: expiraEm,
@@ -273,7 +278,11 @@ export async function conferirSessao(
       data: { ...data, lastSeenAt: new Date(agora) },
     });
     if (!count) throw await recusar(db, sid);
+    // parada há 2 min ou mais e voltou: no app isso a põe online, e só muda
+    // com a requisição (não há socket para avisar). O painel busca de novo
+    const voltou = agora - viva.conferidaEm >= ONLINE_NO_APP_MS;
     viva.conferidaEm = agora;
+    if (voltou) avisarMonitor();
     viva.expiraGravada = viva.expiraEm;
   }
 

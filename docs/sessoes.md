@@ -63,6 +63,12 @@ pessoa entra de novo uma vez.
   não. A cada minuto de uso há uma escrita (`updateMany` com `endedAt: null`),
   que é ao mesmo tempo o "último acesso" e a reconferência: se a sessão foi
   encerrada em outro processo, a escrita não casa e a requisição cai.
+- **Volta à memória:** a sessão sai da memória depois de 10 min parada (e
+  toda ela some quando a API reinicia). A leitura do banco parte do
+  `lastSeenAt` gravado, não da hora da leitura, então a primeira requisição
+  já grava o uso se ele tem mais de 1 minuto. Antes, só gravava se viesse
+  outra requisição 1 minuto depois. No app quem usava menos que isso nunca
+  aparecia online, e o "último acesso" ficava velho.
 - **IP ou navegador novo** grava na hora, sem esperar o minuto: é o que os
   alertas leem.
 - **Tela** (`X-Pagina`): o site manda o caminho da tela em todo pedido (os
@@ -134,8 +140,11 @@ online é ter feito requisição nos últimos 2 minutos.
   vencida por inatividade. O aviso não leva dados: a tela busca de novo pela
   rota REST. O painel não consulta a API sozinho: só busca nesses avisos e
   quando o socket reconecta.
-  O que muda só com o tempo não gera aviso: "online" do app (2 min), "em uso"
-  (15 min) e a sessão que vence sem fazer outra requisição. Esses estados
+  A sessão parada há 2 min ou mais que volta a fazer requisição também avisa
+  (`conferirSessao`): no app é isso que a põe online, e não há socket para
+  avisar.
+  O que muda só com o tempo não gera aviso: o app sair do "online" (2 min),
+  "em uso" (15 min) e a sessão que vence sem fazer outra requisição. Esses estados
   aparecem na próxima busca, que vem com o próximo aviso de qualquer pessoa.
 - **Encerrar** desconecta na hora as abas das sessões encerradas
   (`derrubarAbas`); o front então confere a sessão pela API e cai no login.
@@ -153,7 +162,13 @@ online é ter feito requisição nos últimos 2 minutos.
 - O painel é calculado no máximo uma vez a cada 2 s e dividido entre todas as
   telas abertas (só "esta é a sua sessão" muda por pedido); os alertas de
   login, que varrem 24h de tentativas, ficam 30 s em cache. Encerrar limpa o
-  cache.
+  cache, e qualquer aviso ao monitor também o invalida (`versaoDaPresenca`):
+  o painel lido no recarregar da tela, antes de a aba nova se identificar,
+  ficava 2 s em cache e mostrava a própria pessoa offline.
+- A tela do painel busca de novo quando `monitor:entrar` responde `ok`, não
+  no `connect`: só aí a aba já se identificou e está na sala do monitor. E
+  cada busca cancela a que estiver em andamento: o react-query 3 devolveria
+  a que já saiu, de antes da mudança.
 - Com mais de uma réplica da API, a presença precisaria de um adapter
   compartilhado (Redis) para o socket.io; hoje a API roda numa só.
 
@@ -283,7 +298,8 @@ diferentes quebrariam esse vínculo.
 
 ## Testes
 
-- `src/auth/sessoes.spec.ts`: memória e reconferência por minuto, IP novo
+- `src/auth/sessoes.spec.ts`: memória e reconferência por minuto, último
+  acesso gravado na volta à memória, IP novo
   gravado na hora, token com `sid` de outra pessoa, encerrar neste processo e
   em outro, troca de senha mantendo a sessão de quem trocou, `paginaValida`.
 - `src/auth/jwt.strategy/jwt.strategy.spec.ts`: token sem `sid` não vale.
