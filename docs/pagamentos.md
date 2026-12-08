@@ -676,3 +676,12 @@ travar ali barraria a edição de quem já tem um gravado errado.
   status). Sem confirmação, fica pago e sai aviso no log. Contestação aberta
   (`in_mediation` no Mercado Pago) não mexe no pago; só a decidida contra
   (`charged_back`) estorna.
+
+## Termo de recebimento em dinheiro (08/12/2026)
+
+Pagamento em dinheiro não tem comprovante. Na baixa manual (`PUT /payments/:paymentId`) com método `CASH`, indo para `PAID` (`ehLancamentoManual`), sem arquivo enviado e sem comprovante anterior, o servidor gera um PDF, o **termo de recebimento**, e o grava como o comprovante do pagamento (`comprovanteFilePath`, `application/pdf`, mesmo caminho `events/<evento>/payments/receipt-...` e mesma leitura privada por `GET /payments/:paymentId/receipt`).
+
+- **O termo traz:** evento, pagador (nome e CPF), valor, data e hora da baixa, id do pagamento e os dados de quem deu baixa (nome, CPF, e-mail e celular, vindos do cadastro de quem está logado). Fecha com a declaração de que essa pessoa recebeu o valor em mãos e assume a guarda e o repasse à tesouraria.
+- **Quem deu baixa:** o controller passa `req.user.userId` para `updatePaymentStatus`.
+- **Comprovante enviado manda:** com arquivo, ou com comprovante já anexado, o termo não é gerado.
+- Gerado com `pdf-lib` (fonte Helvetica embutida), sem Chrome. Arquivos: `src/payment/termo-de-recebimento.ts`; teste em `src/payment/termo-de-recebimento.spec.ts`.

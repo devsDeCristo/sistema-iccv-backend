@@ -1,0 +1,76 @@
+import { CheckinStatus, PaymentStatus } from '@prisma/client';
+import { CheckinService } from './checkin.service';
+
+/**
+ * Financeiro antes do crachá: a baixa do pagamento é a liberação. Com
+ * cobrança em aberto o crachá não sai; quem pagou online já chega liberado.
+ */
+function montar(emAberto: { userId: string; amount: number }[]) {
+  const prisma = {
+    eventOnUsers: {
+      findUnique: jest.fn().mockResolvedValue({
+        userId: 'u',
+        eventId: 'ev',
+        user: { id: 'u', fullName: 'Maria', bedrooms: [], TeamOnUsers: [] },
+        rolesRegistration: [],
+      }),
+    },
+    payment: { findMany: jest.fn().mockResolvedValue(emAberto) },
+    checkin: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(),
+      update: jest.fn(),
+    },
+    user: { findMany: jest.fn().mockResolvedValue([]) },
+    event: { findUnique: jest.fn().mockResolvedValue({ data: {} }) },
+  };
+  const gateway = { notifyQueueChanged: jest.fn() };
+  const service = new CheckinService(prisma as any, gateway as any);
+  return { service, prisma };
+}
+
+describe('check-in — financeiro antes do crachá', () => {
+  it('com cobrança em aberto, o crachá não sai e diz quanto falta', async () => {
+    const { service, prisma } = montar([
+      { userId: 'u', amount: 150 },
+      { userId: 'u', amount: 30.5 },
+    ]);
+
+    await expect(service.deliverBadge('ev', 'u', 'op')).rejects.toThrow(
+      /180,50 em aberto/,
+    );
+    expect(prisma.payment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          eventId: 'ev',
+          userId: { in: ['u'] },
+          status: { in: [PaymentStatus.WAITING, PaymentStatus.DECLINED] },
+        },
+      }),
+    );
+    expect(prisma.checkin.create).not.toHaveBeenCalled();
+  });
+
+  it('sem nada em aberto, entrega o crachá', async () => {
+    const { service, prisma } = montar([]);
+
+    const participante = await service.deliverBadge('ev', 'u', 'op');
+
+    expect(prisma.checkin.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ status: CheckinStatus.QUEUED }),
+    });
+    expect(participante.amountDue).toBe(0);
+  });
+
+  it('a lista traz quanto cada um deve', async () => {
+    const { service, prisma } = montar([{ userId: 'u', amount: 99.9 }]);
+    (prisma.eventOnUsers as any).findMany = jest
+      .fn()
+      .mockResolvedValue([await prisma.eventOnUsers.findUnique()]);
+    (prisma.checkin as any).findMany = jest.fn().mockResolvedValue([]);
+
+    const [maria] = await service.search('ev');
+
+    expect(maria.amountDue).toBe(99.9);
+  });
+});

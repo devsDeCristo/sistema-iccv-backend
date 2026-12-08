@@ -34,6 +34,7 @@ Todas as rotas exigem `JwtAuthGuard`, `RolesGuard`, `EventTenantGuard` e o papel
 ## Validações e erros
 
 - **Participante não inscrito no evento:** qualquer etapa passa por `findRegistration`, que busca em `EventOnUsers` pela chave `userId`+`eventId`. Sem inscrição, `404 NotFoundException` ("Participante não inscrito neste evento").
+- **Crachá com cobrança em aberto:** `deliverBadge` soma o `amount` dos pagamentos da pessoa no evento em `WAITING` ou `DECLINED` (ingresso com desconto, produtos, compra avulsa e diferença de troca). Acima de zero, `409 ConflictException` ("Há R$ X em aberto. Passe no financeiro para dar baixa antes do crachá."), antes de qualquer escrita. Pago, em análise, estornado e cancelado não contam.
 - **Crachá já entregue por outro operador:** `deliverBadge` só avança quem está em `PENDING`; se a linha já mudou (outro operador entregou entre a leitura e a escrita), `409 ConflictException` com quem entregou e a que horas, quando esses dados existem.
 - **Corrida na criação do primeiro registro:** se dois operadores entregam o crachá ao mesmo tempo para quem ainda não tinha linha de `Checkin`, o segundo `create` esbarra na constraint única (`P2002`) e recebe `409 ConflictException` ("Outro operador acabou de entregar o crachá deste participante").
 - **Chamar quem não pegou o crachá:** `call`/`callNext` só avançam quem está `QUEUED`; sem isso, `409 ConflictException` ("Este participante ainda não retirou o crachá na recepção").
@@ -73,3 +74,12 @@ O código do QR impresso no crachá é gerado pelo módulo de crachás (`codigoD
 ## Tela correspondente
 
 Front (`ic-front`): `docs/checkin.md`.
+
+## Financeiro antes do crachá (08/12/2026)
+
+O primeiro posto do check-in é o financeiro, que dá baixa no que a pessoa deve. A baixa é a liberação: não existe etapa nem status próprio do financeiro. A recepção só entrega o crachá a quem não tem cobrança em aberto (ver as validações acima), e quem pagou online vai direto à recepção.
+
+- Cada participante da busca e da fila traz `amountDue`: o que falta pagar no evento, em reais (`emAberto` no serviço).
+- A baixa é a rota de sempre dos pagamentos (`PUT /payments/:paymentId`); desfazer um pagamento é o estorno da aba de pagamentos, não uma reversão do check-in.
+- Teste: `src/checkin/financeiro.spec.ts`.
+

@@ -59,6 +59,7 @@ import {
 import { valorDoIngresso } from 'src/event/troca-de-ingresso';
 import { SELECT_MODULOS, cobraOnline } from 'src/planos/modulos';
 import { eventoTerminou } from 'src/certificado/certificado-regras';
+import { termoDeRecebimento } from './termo-de-recebimento';
 /**
  * Os estados que só se alcançam quando alguém declara, pela mão, que o
  * dinheiro chegou ou está a caminho: baixa direta e comprovante anexado.
@@ -106,6 +107,12 @@ function payloadParaATela(payload: unknown) {
       (chave) => [chave, origem[chave]],
     ),
   );
+}
+
+/** O pagamento já tem comprovante anexado (o caminho novo ou a url antiga) */
+function temComprovante(payload: unknown) {
+  const p = (payload ?? {}) as Record<string, unknown>;
+  return !!(p.comprovanteFilePath || p.comprovanteFileUrl);
 }
 
 /** O caminho do arquivo numa url `.../o/<caminho>?alt=media` do Storage */
@@ -1553,6 +1560,8 @@ export class PaymentService {
   async updatePaymentStatus(
     paymentId: string,
     payload: UpdatePaymentStatusDto,
+    /** quem deu baixa: assina o termo do pagamento em dinheiro */
+    operadorId?: string,
   ) {
     const payment = await this.prisma.payment.findUnique({
       where: { id: paymentId },
@@ -1601,6 +1610,24 @@ export class PaymentService {
       // `uploadImageFirebase`, com link aberto a qualquer pessoa.
       caminho = `events/${eventId}/payments/receipt-${paymentId}-${Date.now()}`;
       await salvarNoBucket(caminho, payload.receiptFile.buffer, fileType);
+    } else if (
+      operadorId &&
+      payload.method === PaymentMethod.CASH &&
+      payload.status === PaymentStatus.PAID &&
+      ehLancamentoManual(payment.status, payload.status) &&
+      !temComprovante(payment.payload)
+    ) {
+      /**
+       * Dinheiro não tem comprovante: no lugar do arquivo vai o termo de quem
+       * recebeu em mãos, com os dados dele e a responsabilidade pelo valor.
+       */
+      fileType = 'application/pdf';
+      caminho = `events/${eventId}/payments/receipt-${paymentId}-${Date.now()}`;
+      await salvarNoBucket(
+        caminho,
+        await this.termoEmDinheiro(payment, eventId, operadorId),
+        fileType,
+      );
     }
 
     // tirar do cancelado ou do estornado devolve os produtos à compra: a
@@ -1697,6 +1724,53 @@ export class PaymentService {
     //   },
     //   data: { status: CheckoutStatus.INACTIVE },
     // });
+  }
+
+  /** O termo de recebimento em dinheiro desta baixa (`termoDeRecebimento`) */
+  private async termoEmDinheiro(
+    payment: { id: string; amount: number; userId: string | null },
+    eventId: string | null,
+    operadorId: string,
+  ) {
+    const pessoa = { fullName: true, cpf: true, email: true, cellphone: true };
+    const [pagador, recebedor, evento] = await Promise.all([
+      payment.userId
+        ? this.prisma.user.findUnique({
+            where: { id: payment.userId },
+            select: pessoa,
+          })
+        : null,
+      this.prisma.user.findUnique({
+        where: { id: operadorId },
+        select: pessoa,
+      }),
+      eventId
+        ? this.prisma.event.findUnique({
+            where: { id: eventId },
+            select: { name: true },
+          })
+        : null,
+    ]);
+    if (!recebedor) {
+      throw new NotFoundException('Usuário da baixa não encontrado');
+    }
+
+    return termoDeRecebimento({
+      pagamentoId: payment.id,
+      valor: payment.amount,
+      evento: evento?.name ?? 'não informado',
+      pagador: {
+        nome: pagador?.fullName ?? 'não informado',
+        cpf: pagador?.cpf,
+      },
+      recebedor: {
+        nome: recebedor.fullName,
+        cpf: recebedor.cpf,
+        email: recebedor.email,
+        celular: recebedor.cellphone,
+      },
+      em: new Date(),
+    });
   }
 
   /**

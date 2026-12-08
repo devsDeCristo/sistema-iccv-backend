@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { PaymentStatus } from '@prisma/client';
 import { CheckinStatus, PrismaService } from '../prisma';
 import { moduloAtivo } from '../event/event-modules';
 import { CheckinGateway } from './checkin.gateway';
@@ -17,6 +18,18 @@ const QUEUE_STATUSES = [CheckinStatus.QUEUED, CheckinStatus.IN_PROGRESS];
  * segunda já pega outro. Cinco é folga de sobra para a escala de um evento.
  */
 const NEXT_CANDIDATES = 5;
+
+/**
+ * Cobrança que ainda espera dinheiro: aguardando ou recusada. Paga, em
+ * análise, estornada ou cancelada não é dívida para o financeiro cobrar.
+ */
+const EM_ABERTO = [PaymentStatus.WAITING, PaymentStatus.DECLINED];
+
+const reais = (centavos: number) =>
+  (centavos / 100).toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  });
 
 /**
  * Ordena quarto por nome como gente lê: "Quarto 2" antes de "Quarto 10", que a
@@ -103,10 +116,33 @@ export class CheckinService {
     return new Map(operators.map((op) => [op.id, op.fullName]));
   }
 
+  /**
+   * Quanto cada inscrito deve no evento, em centavos: as cobranças em aberto
+   * dele, ingresso, produtos e diferença de troca. `amount` já é o devido, com
+   * o desconto da inscrição.
+   */
+  private async emAberto(eventId: string, userIds: string[]) {
+    const pagamentos = await this.prisma.payment.findMany({
+      where: { eventId, userId: { in: userIds }, status: { in: EM_ABERTO } },
+      select: { userId: true, amount: true },
+    });
+
+    const porUsuario = new Map<string, number>();
+    for (const pagamento of pagamentos) {
+      porUsuario.set(
+        pagamento.userId,
+        (porUsuario.get(pagamento.userId) ?? 0) +
+          Math.round(pagamento.amount * 100),
+      );
+    }
+    return porUsuario;
+  }
+
   private mapParticipant(
     registration: any,
     checkin: any,
     operators: Map<string, string>,
+    centavosEmAberto = 0,
   ) {
     const user = registration.user;
     const eventId = registration.eventId;
@@ -140,6 +176,8 @@ export class CheckinService {
         (item: any) => item.team.eventId === eventId,
       ).map((item: any) => ({ name: item.team.name, role: item.role })),
       status: checkin?.status || CheckinStatus.PENDING,
+      /** o que falta pagar no evento, em reais: o financeiro dá baixa */
+      amountDue: centavosEmAberto / 100,
       badgeDeliveredAt: checkin?.badgeDeliveredAt || null,
       calledAt: checkin?.calledAt || null,
       doneAt: checkin?.doneAt || null,
@@ -165,15 +203,21 @@ export class CheckinService {
   }
 
   private async participantResponse(eventId: string, userId: string) {
-    const [registration, checkin] = await Promise.all([
+    const [registration, checkin, devido] = await Promise.all([
       this.findRegistration(eventId, userId),
       this.prisma.checkin.findUnique({
         where: { userId_eventId: { userId, eventId } },
       }),
+      this.emAberto(eventId, [userId]),
     ]);
 
     const operators = await this.operatorNames([checkin].filter(Boolean));
-    return this.mapParticipant(registration, checkin, operators);
+    return this.mapParticipant(
+      registration,
+      checkin,
+      operators,
+      devido.get(userId),
+    );
   }
 
   /**
@@ -206,12 +250,13 @@ export class CheckinService {
       orderBy: { user: { fullName: 'asc' } },
     });
 
-    const checkins = await this.prisma.checkin.findMany({
-      where: {
-        eventId,
-        userId: { in: registrations.map((item) => item.userId) },
-      },
-    });
+    const userIds = registrations.map((item) => item.userId);
+    const [checkins, devido] = await Promise.all([
+      this.prisma.checkin.findMany({
+        where: { eventId, userId: { in: userIds } },
+      }),
+      this.emAberto(eventId, userIds),
+    ]);
 
     const porUsuario = new Map(checkins.map((item) => [item.userId, item]));
     const operators = await this.operatorNames(checkins);
@@ -221,6 +266,7 @@ export class CheckinService {
         registration,
         porUsuario.get(registration.userId),
         operators,
+        devido.get(registration.userId),
       ),
     );
   }
@@ -410,9 +456,20 @@ export class CheckinService {
   /**
    * Etapa 1 — recepção reconheceu o participante e entregou o crachá.
    * Ele entra na fila do posto de foto.
+   *
+   * O financeiro vem antes: com cobrança em aberto, o crachá não sai. A baixa
+   * do pagamento é a liberação; quem pagou online já chega liberado.
    */
   async deliverBadge(eventId: string, userId: string, operatorId: string) {
     const registration = await this.findRegistration(eventId, userId);
+
+    const devido = (await this.emAberto(eventId, [userId])).get(userId) ?? 0;
+    if (devido > 0) {
+      const valor = reais(devido);
+      throw new ConflictException(
+        `Há ${valor} em aberto. Passe no financeiro para dar baixa antes do crachá.`,
+      );
+    }
 
     const existente = await this.prisma.checkin.findUnique({
       where: { userId_eventId: { userId, eventId } },

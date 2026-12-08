@@ -257,9 +257,14 @@ export class PaymentController {
       receiptFile?: Express.Multer.File[];
     },
     @Body() body: UpdatePaymentStatusDto,
+    @Req() req: any,
   ) {
     body.receiptFile = files.receiptFile?.[0];
-    return this.paymentService.updatePaymentStatus(paymentId, body);
+    return this.paymentService.updatePaymentStatus(
+      paymentId,
+      body,
+      req.user?.userId,
+    );
   }
 
   /**
