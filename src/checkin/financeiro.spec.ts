@@ -1,5 +1,6 @@
 import { CheckinStatus, PaymentStatus } from '@prisma/client';
 import { CheckinService } from './checkin.service';
+import { EventService } from '../event/event.service';
 
 /**
  * Financeiro antes do crachá: a baixa do pagamento é a liberação. Com
@@ -39,12 +40,23 @@ describe('check-in — financeiro antes do crachá', () => {
     await expect(service.deliverBadge('ev', 'u', 'op')).rejects.toThrow(
       /180,50 em aberto/,
     );
+    // o mesmo recorte da lista de pagamentos, onde o financeiro dá baixa
     expect(prisma.payment.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          eventId: 'ev',
-          userId: { in: ['u'] },
           status: { in: [PaymentStatus.WAITING, PaymentStatus.DECLINED] },
+          OR: [
+            { eventUserRole: { is: { eventId: 'ev', userId: { in: ['u'] } } } },
+            {
+              eventId: 'ev',
+              userId: { in: ['u'] },
+              roleRegistrationId: null,
+              OR: [
+                { productItems: { some: {} } },
+                { differenceOfId: { not: null } },
+              ],
+            },
+          ],
         },
       }),
     );
@@ -72,5 +84,32 @@ describe('check-in — financeiro antes do crachá', () => {
     const [maria] = await service.search('ev');
 
     expect(maria.amountDue).toBe(99.9);
+  });
+});
+
+describe('check-in — quem sai do evento', () => {
+  it('a remoção da inscrição leva o check-in junto', async () => {
+    const apagar = () => jest.fn().mockResolvedValue({ count: 1 });
+    const tx: any = new Proxy(
+      {},
+      {
+        get: (alvo: any, tabela) => (alvo[tabela] ??= { deleteMany: apagar() }),
+      },
+    );
+    const prisma = {
+      user: { findUnique: async () => ({ id: 'u' }) },
+      event: { findUnique: async () => ({ id: 'ev' }) },
+      eventOnUsersRolesRegistration: {
+        findFirst: async () => ({ userId: 'u' }),
+      },
+      $transaction: (fn: any) => fn(tx),
+    };
+    const service = new EventService(prisma as any, {} as any, {} as any);
+
+    await service.removeUserFromEvent('u', 'ev', 'r');
+
+    expect(tx.checkin.deleteMany).toHaveBeenCalledWith({
+      where: { userId: 'u', eventId: 'ev' },
+    });
   });
 });

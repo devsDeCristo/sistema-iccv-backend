@@ -80,6 +80,8 @@ Front (`ic-front`): `docs/checkin.md`.
 O primeiro posto do check-in é o financeiro, que dá baixa no que a pessoa deve. A baixa é a liberação: não existe etapa nem status próprio do financeiro. A recepção só entrega o crachá a quem não tem cobrança em aberto (ver as validações acima), e quem pagou online vai direto à recepção.
 
 - Cada participante da busca e da fila traz `amountDue`: o que falta pagar no evento, em reais (`emAberto` no serviço).
+- **Mesmo recorte da lista de pagamentos:** `emAberto` conta o ingresso pela inscrição (`eventUserRole`) e a compra avulsa e a diferença de troca pelo evento — exatamente o que `findPaymentsByEvent` mostra ao financeiro. Uma cobrança contada aqui e ausente lá seria dívida sem botão de baixa, e a pessoa nunca pegaria o crachá. Conferido contra o banco local em 08/12/2026: 1.141 inscrições, nenhuma divergência.
+- **Quem sai do evento** leva o check-in junto (ver `docs/inscricoes.md`, Remoção do inscrito).
 - A baixa é a rota de sempre dos pagamentos (`PUT /payments/:paymentId`); desfazer um pagamento é o estorno da aba de pagamentos, não uma reversão do check-in.
 - Teste: `src/checkin/financeiro.spec.ts`.
 

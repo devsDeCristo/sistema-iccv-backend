@@ -198,8 +198,12 @@ naquele evento:
   a quem dar baixa.
 - `BedroomsOnUsers` e `TransportOnUsers` do evento — sai da inscrição, sai
   do quarto e do ônibus.
-- `TeamOnUsers` do evento, `Waitlist` do usuário, e por fim
-  `EventOnUsersRolesRegistration`/`EventOnUsers`.
+- `TeamOnUsers` do evento, `Waitlist` do usuário, o `Checkin` do evento, e
+  por fim `EventOnUsersRolesRegistration`/`EventOnUsers`. O check-in não tem
+  cascata: até 08/12/2026 ficava órfão — na fila, "chamar próximo" o pegava e
+  dava erro, e reinscrita a pessoa voltava com o check-in antigo concluído. A
+  troca pela lista de espera, quando tira alguém do evento, também apaga o
+  check-in dele.
 
 A remoção **não confere pagamento**: quem já pagou também pode ser removido, e
 o `Payment` pago do ingresso some junto (a trilha em `payment_logs` fica). O

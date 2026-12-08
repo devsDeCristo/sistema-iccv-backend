@@ -3499,6 +3499,12 @@ export class EventService {
         const waitlist = await tx.waitlist.deleteMany({
           where: { userId: idUser, eventId: idEvent },
         });
+        // o check-in não tem cascata: esquecido, a linha ficava órfã — na fila,
+        // "chamar próximo" a pegava e dava erro; reinscrita, a pessoa voltava
+        // com o check-in antigo já concluído
+        const checkins = await tx.checkin.deleteMany({
+          where: { userId: idUser, eventId: idEvent },
+        });
         const registrations = await tx.eventOnUsersRolesRegistration.deleteMany(
           {
             where: { userId: idUser, eventId: idEvent },
@@ -3515,6 +3521,7 @@ export class EventService {
           transportUsers: transportUsers.count,
           teamUsers: teamUsers.count,
           waitlist: waitlist.count,
+          checkins: checkins.count,
           registrations: registrations.count,
           eventUsers: eventUsers.count,
         };
@@ -3982,13 +3989,19 @@ export class EventService {
           },
         });
         //verifica se onevents tem agum role registrado para o usuario removido, se não tiver, remove a relação do usuario com o evento
-        await tx.eventOnUsers.deleteMany({
+        const saiuDoEvento = await tx.eventOnUsers.deleteMany({
           where: {
             userId: userRemovedId,
             eventId,
             rolesRegistration: { none: {} },
           },
         });
+        // fora do evento, o check-in dele sai junto (ver `removeUserFromEvent`)
+        if (saiuDoEvento.count) {
+          await tx.checkin.deleteMany({
+            where: { userId: userRemovedId, eventId },
+          });
+        }
 
         const registration = await this.registerUserInEvent(
           userId,

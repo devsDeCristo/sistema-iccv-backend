@@ -120,10 +120,30 @@ export class CheckinService {
    * Quanto cada inscrito deve no evento, em centavos: as cobranças em aberto
    * dele, ingresso, produtos e diferença de troca. `amount` já é o devido, com
    * o desconto da inscrição.
+   *
+   * O recorte é o mesmo da lista de pagamentos do evento
+   * (`findPaymentsByEvent`), onde o financeiro dá baixa: o ingresso pela
+   * inscrição, e a compra avulsa e a diferença pelo evento. Uma cobrança que
+   * contasse aqui e não aparecesse lá seria dívida sem botão de baixa, e a
+   * pessoa nunca pegaria o crachá.
    */
   private async emAberto(eventId: string, userIds: string[]) {
     const pagamentos = await this.prisma.payment.findMany({
-      where: { eventId, userId: { in: userIds }, status: { in: EM_ABERTO } },
+      where: {
+        status: { in: EM_ABERTO },
+        OR: [
+          { eventUserRole: { is: { eventId, userId: { in: userIds } } } },
+          {
+            eventId,
+            userId: { in: userIds },
+            roleRegistrationId: null,
+            OR: [
+              { productItems: { some: {} } },
+              { differenceOfId: { not: null } },
+            ],
+          },
+        ],
+      },
       select: { userId: true, amount: true },
     });
 
