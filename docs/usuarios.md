@@ -309,3 +309,10 @@ pode ser apagado.
   confirmando a senha. Teste em `troca-de-acesso.spec.ts`.
 - **Token do cadastro público** leva o nome em `username`, como o login. Com o
   CPF ali, ele saía em todo log de requisição.
+
+## Nascimento obrigatório no cadastro (08/12/2026)
+
+`create` recusa com 400 ("Informe a data de nascimento.") cadastro sem
+`birthday` ou com data inválida. Antes o `new Date(null)` gravava 01/01/1970,
+e a pessoa virava adulta para o termo do menor. A checagem vem depois da do
+e-mail repetido, que segue respondendo 409. Teste em `email-repetido.spec.ts`.

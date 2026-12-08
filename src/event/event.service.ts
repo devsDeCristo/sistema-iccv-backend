@@ -41,6 +41,13 @@ import {
   validarProdutos,
 } from './event-products';
 import { grupoFechado, janelaRecebida } from './event-groups';
+import {
+  STATUS_JA_PAGOS,
+  diferencaEmCentavos,
+  ehPago,
+  parearTroca,
+  valorDoIngresso,
+} from './troca-de-ingresso';
 import { ADMIN_AREA_ROLES, Role } from 'src/auth/roles';
 import {
   ModuloDoEvento,
@@ -637,12 +644,21 @@ export class EventService {
           startDate: true,
           endDate: true,
           data: true,
+          status: true,
         },
       }),
     ]);
 
     if (!user) throw new NotFoundException('Usuario não encontrado');
     if (!event) throw new NotFoundException('Evento não encontrado');
+    // desligado não recebe inscrição de ninguém — nem do admin pelo painel,
+    // nem da lista de espera andando. Vale para o evento recém-clonado, que
+    // nasce desligado enquanto é configurado. A loja já fechava assim.
+    if (event.status === EventStatus.INACTIVE) {
+      throw new BadRequestException(
+        'As inscrições deste evento estão fechadas',
+      );
+    }
     // só quem se inscreve sozinho: o admin inscrevendo a pessoa pelo painel
     // não usa a sessão dela, e o bloqueio não mexe em inscrição
     if (respeitarJanela && user.block) throw contaBloqueadaNaSessao();
@@ -1103,6 +1119,63 @@ export class EventService {
       });
   }
 
+  /**
+   * Os pagamentos ainda em aberto de uma regra passam a cobrar o preço dela
+   * agora: o ingresso pelo preço novo, mais os produtos que foram junto (pelo
+   * preço gravado na compra). Pago, em análise e estornado ficam como estão —
+   * é dinheiro que já se moveu pelo valor antigo.
+   *
+   * Antes o checkout cobrava o preço novo (lê o da regra) e as telas e os
+   * relatórios mostravam o `amount` antigo.
+   *
+   * Um update por pagamento, e não `$executeRaw`: a trilha de auditoria dos
+   * pagamentos só enxerga as operações do Prisma.
+   */
+  private async reprecificarEmAberto(
+    db: PrismaService | Prisma.TransactionClient,
+    roleId: string,
+    preco: number,
+  ) {
+    const emAberto = await db.payment.findMany({
+      where: {
+        roleRegistrationId: roleId,
+        status: { notIn: STATUS_JA_PAGOS },
+      },
+      select: {
+        id: true,
+        productItems: { select: { unitPrice: true, quantity: true } },
+        eventUserRole: { select: { discountPercent: true } },
+      },
+    });
+
+    return emAberto.map((pagamento) =>
+      db.payment.update({
+        where: { id: pagamento.id },
+        data: {
+          amount: valorDoIngresso(
+            preco,
+            pagamento.productItems,
+            pagamento.eventUserRole?.discountPercent,
+          ),
+        },
+      }),
+    );
+  }
+
+  /**
+   * Troca de grupo pelo painel. A inscrição fica (termo do menor, aceite,
+   * certificado) e só as regras mudam; o pagamento de cada regra que sai segue
+   * para a regra que entra no lugar dela:
+   *
+   * - **em aberto**: passa a cobrar o ingresso novo;
+   * - **pago ou em análise**: fica como está, ligado ao ingresso novo, e o que
+   *   faltar (ingresso novo mais caro) vira uma cobrança da diferença
+   *   (`differenceOfId`). Mais barato, nada a cobrar — a sobra a organização
+   *   devolve por fora.
+   *
+   * Antes a inscrição inteira era apagada e refeita, e a cascata do banco
+   * levava junto o pagamento já feito, o desconto e o termo do menor.
+   */
   async updateUserFromEvent(
     userId: string,
     eventId: string,
@@ -1110,29 +1183,174 @@ export class EventService {
   ) {
     return this.prisma.$transaction(
       async (tx) => {
-        const relation = await tx.eventOnUsers.findUnique({
+        const inscricao = await tx.eventOnUsers.findUnique({
           where: { userId_eventId: { userId, eventId } },
+          select: {
+            rolesRegistration: {
+              select: {
+                roleRegistrationId: true,
+                discountPercent: true,
+                role: {
+                  select: { groupId: true, group: { select: { name: true } } },
+                },
+                payment: {
+                  select: {
+                    id: true,
+                    status: true,
+                    amount: true,
+                    productItems: {
+                      select: { unitPrice: true, quantity: true },
+                    },
+                    differences: { select: { status: true, amount: true } },
+                  },
+                },
+              },
+            },
+          },
         });
 
-        if (!relation) {
+        if (!inscricao) {
           throw new NotFoundException('Usuario não está registrado no evento');
         }
 
-        await tx.eventOnUsers.deleteMany({
-          where: { userId, eventId },
+        const pedidas = new Set(registrationRoleId);
+        const atuais = inscricao.rolesRegistration;
+        const saem = atuais.filter((a) => !pedidas.has(a.roleRegistrationId));
+        const entram = [...pedidas].filter(
+          (id) => !atuais.some((a) => a.roleRegistrationId === id),
+        );
+
+        if (!saem.length && !entram.length) return [];
+
+        // Os pagamentos de quem sai se soltam antes da regra sair: a cascata
+        // do banco apagaria junto a cobrança, inclusive a paga
+        const pagamentosQueSaem = saem
+          .map((a) => a.payment?.id)
+          .filter((id): id is string => !!id);
+        if (pagamentosQueSaem.length) {
+          await tx.payment.updateMany({
+            where: { id: { in: pagamentosQueSaem } },
+            data: { roleRegistrationId: null },
+          });
+        }
+        await tx.eventOnUsersRolesRegistration.deleteMany({
+          where: {
+            userId,
+            eventId,
+            roleRegistrationId: { in: saem.map((a) => a.roleRegistrationId) },
+          },
         });
 
-        const registration = await this.registerUserInEvent(
-          userId,
-          eventId,
-          registrationRoleId,
-          { tx },
-        );
+        // as regras de sempre: grupos diferentes, vaga, evento ligado
+        const registration = entram.length
+          ? await this.registerUserInEvent(userId, eventId, entram, { tx })
+          : [];
         if (registration.some((r: any) => r.type === 'WAITLIST')) {
           // se ainda ficou na waitlist, deve falar o tx
           throw new BadRequestException(
             'Não há vagas disponíveis no evento para o grupo selecionado',
           );
+        }
+
+        const novas = await tx.rolesRegistration.findMany({
+          where: { id: { in: entram } },
+          select: { id: true, groupId: true, price: true },
+        });
+        const { pares, sobram } = parearTroca(
+          saem.map((a) => ({
+            id: a.roleRegistrationId,
+            groupId: a.role.groupId,
+          })),
+          novas,
+        );
+
+        for (const { de, para } of pares) {
+          const antiga = saem.find((a) => a.roleRegistrationId === de)!;
+          const nova = novas.find((n) => n.id === para)!;
+          const pagamento = antiga.payment;
+          if (!pagamento) continue;
+
+          // a cobrança que a inscrição acabou de criar dá lugar à antiga, e
+          // o desconto segue com a pessoa
+          await tx.payment.deleteMany({
+            where: { userId, eventId, roleRegistrationId: para },
+          });
+          await tx.eventOnUsersRolesRegistration.update({
+            where: {
+              userId_eventId_roleRegistrationId: {
+                userId,
+                eventId,
+                roleRegistrationId: para,
+              },
+            },
+            data: { discountPercent: antiga.discountPercent },
+          });
+
+          if (!STATUS_JA_PAGOS.includes(pagamento.status)) {
+            // em aberto: o próximo "Pagar" já cobra o ingresso novo (o
+            // checkout aberto com o valor antigo não é reaproveitado)
+            await tx.payment.update({
+              where: { id: pagamento.id },
+              data: {
+                roleRegistrationId: para,
+                amount: valorDoIngresso(
+                  nova.price,
+                  pagamento.productItems,
+                  antiga.discountPercent,
+                ),
+              },
+            });
+            continue;
+          }
+
+          await tx.payment.update({
+            where: { id: pagamento.id },
+            data: { roleRegistrationId: para },
+          });
+          if (!ehPago(pagamento.status)) continue; // estornado: só acompanha
+
+          // diferença de troca anterior ainda em aberto é refeita pela conta
+          // de agora
+          await tx.payment.deleteMany({
+            where: {
+              differenceOfId: pagamento.id,
+              status: { notIn: STATUS_JA_PAGOS },
+            },
+          });
+          const falta = diferencaEmCentavos({
+            precoNovo: nova.price,
+            pagamento,
+            descontoPercent: antiga.discountPercent,
+            diferencasPagas: pagamento.differences.filter((d) =>
+              ehPago(d.status),
+            ),
+          });
+          if (falta > 0) {
+            await tx.payment.create({
+              data: {
+                userId,
+                eventId,
+                amount: falta / 100,
+                status: PaymentStatus.WAITING,
+                method: PaymentMethod.OTHER,
+                receivedFrom: PaymentReceived.PENDING,
+                differenceOfId: pagamento.id,
+              },
+            });
+          }
+        }
+
+        // quem sai sem outro ingresso no lugar leva a cobrança junto — menos a
+        // paga, que não tem para onde ir
+        for (const de of sobram) {
+          const antiga = saem.find((a) => a.roleRegistrationId === de)!;
+          if (!antiga.payment) continue;
+          if (ehPago(antiga.payment.status)) {
+            throw new BadRequestException(
+              `O ingresso de ${antiga.role.group.name} já foi pago. Troque por um ingresso de outro grupo em vez de só retirar.`,
+            );
+          }
+          await tx.payment.delete({ where: { id: antiga.payment.id } });
         }
 
         return registration;
@@ -3045,6 +3263,19 @@ export class EventService {
                 data: { description: role.description, price: role.price },
               }),
             );
+
+            // preço novo vale para quem ainda não pagou; quem pagou fica
+            // com o que pagou
+            const precoAntes = dbRoles.find((r) => r.id === role.id)?.price;
+            if (precoAntes !== role.price) {
+              ops.push(
+                ...(await this.reprecificarEmAberto(
+                  this.prisma,
+                  role.id,
+                  role.price,
+                )),
+              );
+            }
           } else {
             ops.push(
               this.prisma.rolesRegistration.create({

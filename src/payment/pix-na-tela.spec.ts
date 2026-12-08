@@ -542,7 +542,10 @@ describe('Pix aberto volta só se ainda estiver em vigor', () => {
         ],
         updateMany: async () => ({}),
       },
-      paymentCheckout: { findMany: async () => [] },
+      paymentCheckout: {
+        findMany: async () => [],
+        updateMany: async () => ({}),
+      },
       $transaction: async (fn: any) =>
         fn({
           payment: { findMany: async () => [], updateMany: async () => ({}) },
@@ -561,7 +564,7 @@ describe('Pix aberto volta só se ainda estiver em vigor', () => {
         roleRegistrationId: ['r-1'],
         method: PaymentMethod.PIX,
       });
-    return { gateway, pagarComPix };
+    return { gateway, pagarComPix, registry };
   }
 
   const estaticoAberto = {
@@ -635,6 +638,46 @@ describe('Pix aberto volta só se ainda estiver em vigor', () => {
     gateway.descriptor.fields = new (jest.requireActual(
       'src/gateways/paypal/paypal.gateway',
     ).PayPalGateway)({} as any).descriptor.fields;
+    await expect(pagarComPix()).rejects.toThrow('pedido novo');
+    expect(gateway.createCheckout).toHaveBeenCalled();
+  });
+
+  const cobranca = (status: PaymentStatus) => ({
+    status,
+    paidAmountCents: status === PaymentStatus.PAID ? 10000 : 0,
+    createdAt: new Date(),
+    method: PaymentMethod.PIX,
+    payload: {},
+  });
+
+  it('aberto mas recusado ou vencido no gateway: gera outro no mesmo clique', async () => {
+    for (const status of [PaymentStatus.DECLINED, PaymentStatus.CANCELED]) {
+      const { gateway, pagarComPix } = montar(estaticoAberto, {
+        staticPixCode: ESTATICO,
+      });
+      gateway.listCharges.mockResolvedValue([cobranca(status)]);
+      // antes: 400 "atualize a página", e só o segundo clique gerava
+      await expect(pagarComPix()).rejects.toThrow('pedido novo');
+      expect(gateway.createCheckout).toHaveBeenCalled();
+    }
+  });
+
+  it('aberto e já pago no gateway: não cobra de novo', async () => {
+    const { gateway, pagarComPix } = montar(estaticoAberto, {
+      staticPixCode: ESTATICO,
+    });
+    gateway.listCharges.mockResolvedValue([cobranca(PaymentStatus.PAID)]);
+    await expect(pagarComPix()).rejects.toThrow('atualize a página');
+    expect(gateway.createCheckout).not.toHaveBeenCalled();
+  });
+
+  it('aberto numa integração que saiu da igreja: não trava, gera na atual', async () => {
+    const { gateway, pagarComPix, registry } = montar(estaticoAberto, {
+      staticPixCode: ESTATICO,
+    });
+    (registry as any).porConfigId = async () => {
+      throw new Error('A integração PAYPAL não está mais configurada');
+    };
     await expect(pagarComPix()).rejects.toThrow('pedido novo');
     expect(gateway.createCheckout).toHaveBeenCalled();
   });

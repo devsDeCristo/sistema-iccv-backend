@@ -99,6 +99,11 @@ export class UserService {
     if (await this.emailEmUso(data.email)) {
       throw new ConflictException(EMAIL_EM_USO);
     }
+    // `new Date(null)` é 01/01/1970: a pessoa passava por adulta e o termo do
+    // responsável do menor nunca era pedido (ver docs/inscricoes.md)
+    if (!data.birthday || isNaN(new Date(data.birthday).getTime())) {
+      throw new BadRequestException('Informe a data de nascimento.');
+    }
 
     // fora do try: igreja inválida é 400, e não o 500 genérico lá de baixo
     const igrejaPedida = await this.igrejaDaInscricao(data.requestedChurchId);

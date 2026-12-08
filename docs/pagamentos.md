@@ -356,11 +356,24 @@ R$ 300 vira `IN_ANALYSIS`.
 ### Desconto da inscrição
 
 `EventOnUsersRolesRegistration.discountPercent`: pontos percentuais sobre o
-preço do ingresso (12.5 é 12,5%), nulo é sem desconto. Entra só na criação do
-checkout (`totalDiscount` em `createCheckout`), não altera `Payment.amount`. Quem
-define é o modal de pagamento (`PUT /payments/:paymentId`, campo
-`discountPercent` de 0 a 100 com até duas casas; zero grava nulo, ausente não
-mexe). Teste: `src/payment/desconto.spec.ts`.
+preço do ingresso (12.5 é 12,5%), nulo é sem desconto. Quem define é o modal
+de pagamento (`PUT /payments/:paymentId`, campo `discountPercent` de 0 a 100
+com até duas casas; zero grava nulo, ausente não mexe). Teste:
+`src/payment/desconto.spec.ts`.
+
+**O valor acompanha o desconto** (desde 08/12/2026): salvar o desconto
+recalcula `Payment.amount` (`valorDoIngresso`: preço com o desconto, mais os
+produtos, que não levam desconto). Antes o desconto só entrava na criação do
+checkout (`totalDiscount`) e o `amount` ficava cheio: a aba financeira do
+evento, os cards de totais, o dashboard e a conciliação da tesouraria
+mostravam o valor sem desconto. A troca de grupo e o preço novo da regra usam
+a mesma conta. A migração `20261208130000_valor_com_desconto` abateu o
+desconto dos pagamentos que já existiam (todos os status), por SQL direto,
+sem passar pela trilha de auditoria. A cobrança continua calculando pelo
+preço da regra e pelo percentual (`centavosACobrar`), então o valor cobrado
+não muda. As linhas de inscrição de `findPaymentsByEvent` levam também o preço
+cheio da regra (`rolePrice`), para o painel mostrar o valor real e quanto o
+desconto tirou.
 
 **Desconto que zera a conta** (100% no ingresso, sem produto pago junto): o
 `createCheckout` não abre cobrança nem pergunta a forma. Quita os pagamentos
@@ -616,3 +629,50 @@ travar ali barraria a edição de quem já tem um gravado errado.
   cartão).
 - **Erros no log:** só a mensagem. O objeto inteiro levava o corpo do gateway e
   os argumentos do Prisma, com os dados de quem paga.
+
+## Revisão do fluxo de inscrição (08/12/2026)
+
+- **Checkout aberto que não vale mais** (`createCheckout`): antes de reaproveitar
+  o link ativo, cada checkout aberto é conferido no gateway. Aguardando → segue
+  valendo. Pago ou em análise → o checkout é inativado, a cobrança atualizada e a
+  pessoa recebe "atualize a página" (não cobra de novo). **Qualquer outro status
+  (recusado, vencido, cancelado) ou integração que saiu da igreja**
+  (`casaDoCheckout` lança) → aquele checkout é tratado como encerrado e um novo é
+  gerado no mesmo clique. Antes disso o link morto era devolvido de novo, ou o
+  erro da integração removida travava o "Pagar" para sempre. Testes em
+  `pix-na-tela.spec.ts`.
+- **`modulePayment` em Minhas Inscrições** (`findUserEventsWithRoles`) passou a ser
+  `igrejaCobraOnline` da igreja de cada evento, e não um valor fixo: evento de
+  igreja sem gateway mostra "Pague direto à organização" em vez de um "Pagar" que
+  só falhava. Teste em `minhas-inscricoes-cobra-online.spec.ts`.
+- **Preço novo da regra** (edição do evento, `reprecificarEmAberto`): os
+  pagamentos em aberto da regra passam a cobrar o preço novo (mais os
+  produtos, pelo preço gravado na compra). Pago, em análise e estornado ficam
+  com o valor antigo. Antes o checkout cobrava o preço novo (lê o da regra) e
+  as telas e os relatórios mostravam o `amount` antigo. Um checkout aberto
+  com o valor antigo não é reaproveitado (a regra `mesmoValor`); quem pagar
+  esse link antes do próximo clique paga o valor antigo.
+- **Cobrança da diferença** (`Payment.differenceOfId`): nasce na troca de
+  grupo de quem já pagou — ver "Troca de grupo" em `docs/inscricoes.md`. Sem
+  regra nem produto; o `amount` já vem com o desconto, e `centavosACobrar`
+  soma ele direto. No checkout vira o item "Diferença - <ingresso> (troca de
+  ingresso)". Nas listagens sai com `purchaseType: 'DIFFERENCE'` e o grupo e a
+  regra do ingresso; em Minhas Inscrições vai em `productPurchases` com
+  `difference: { group, description }`. Sai junto quando o pagamento pago é
+  apagado (FK em cascata).
+- **Clique duplo em "Pagar":** o banco aceita um checkout ativo por pagamento
+  (índice único parcial `payment_checkouts_um_ativo_por_pagamento`, criado à
+  mão na migração `20261208120000_diferenca_e_um_checkout_ativo`, porque o
+  Prisma 4 não escreve índice parcial; o `migrate diff` não o enxerga). Dois
+  cliques juntos abrem duas cobranças no gateway, mas o segundo a gravar é
+  recusado (`P2002`): a cobrança dele é desfeita no gateway e ele devolve o
+  link do primeiro. A migração fechou os ativos repetidos, ficando o mais novo
+  de cada pagamento. Teste em `clique-duplo-e-estorno.spec.ts`.
+- **Estorno e contestação depois de pago** (`estornarPago`): o retorno do
+  gateway parava no "já está pago" e a inscrição seguia paga com o dinheiro
+  devolvido. Agora um aviso de `REFUNDED` para pagamento pago é conferido no
+  gateway que criou o checkout (`listCharges`, com a credencial da igreja) e,
+  confirmado, o pagamento vira estornado (o estoque dos produtos volta pelo
+  status). Sem confirmação, fica pago e sai aviso no log. Contestação aberta
+  (`in_mediation` no Mercado Pago) não mexe no pago; só a decidida contra
+  (`charged_back`) estorna.

@@ -54,7 +54,9 @@ describe('Desconto em percentual', () => {
           roleRegistrationId: 'r-1',
           eventId: 'ev-1',
           payload: {},
-          eventUserRole: null,
+          // ingresso de R$ 200 e uma camisa de R$ 30, que não leva desconto
+          eventUserRole: { role: { price: 200 } },
+          productItems: [{ unitPrice: 30, quantity: 1 }],
         }),
       },
       $transaction: (fn: any) => fn(tx),
@@ -77,6 +79,7 @@ describe('Desconto em percentual', () => {
     expect(gravado[0].eventUserRole).toEqual({
       update: { discountPercent: null },
     });
+    expect(gravado[0].amount).toBe(230);
   });
 
   it('o percentual escolhido é gravado na inscrição', async () => {
@@ -85,12 +88,15 @@ describe('Desconto em percentual', () => {
     expect(gravado[0].eventUserRole).toEqual({
       update: { discountPercent: 12.5 },
     });
+    // o valor acompanha: antes o painel seguia mostrando R$ 230
+    expect(gravado[0].amount).toBe(205);
   });
 
   it('ausente não mexe no desconto', async () => {
     const { gravado, salvar } = montar();
     await salvar(undefined);
     expect(gravado[0].eventUserRole).toBeUndefined();
+    expect(gravado[0].amount).toBeUndefined();
   });
 
   describe('o valor a receber, na mesma conta da cobrança', () => {

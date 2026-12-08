@@ -140,17 +140,51 @@ Arquivo: `src/event/event.service.ts` (`uploadGuardianTerm`,
 
 ## Troca de grupo
 
-`PUT :idEvent/users/:idUser` (`ADMIN_ROLES`) chama `updateUserFromEvent`:
-transação `Serializable` própria que apaga toda `EventOnUsers`/roles da
-pessoa no evento e chama `registerUserInEvent` de novo com as novas roles,
-na mesma `tx`.
+`PUT :idEvent/users/:idUser` (`ADMIN_ROLES`) chama `updateUserFromEvent`, numa
+transação `Serializable` própria. A `EventOnUsers` **fica** (termo do menor,
+aceite, certificado); só as regras mudam. Até 08/12/2026 a inscrição inteira
+era apagada e refeita, e a cascata do banco levava junto o pagamento já
+feito, o desconto e o termo.
+
+1. Os pagamentos das regras que saem se soltam da inscrição
+   (`roleRegistrationId` nulo) antes de a regra sair, para a cascata não
+   apagá-los.
+2. As regras que entram passam por `registerUserInEvent` na mesma `tx` (vaga,
+   grupos diferentes, evento ligado).
+3. Cada regra que sai é pareada com uma que entra (`parearTroca`: mesmo grupo
+   primeiro, o resto na ordem). O pagamento antigo vai para a regra nova, no
+   lugar do que a inscrição acabou de criar, e o desconto vai junto:
+   - **em aberto:** passa a cobrar o ingresso novo (`valorDoIngresso`: preço
+     mais os produtos que foram junto);
+   - **pago ou em análise:** fica como está. Se o ingresso novo custa mais,
+     nasce uma **cobrança da diferença** (`Payment.differenceOfId` apontando
+     para o pago; sem regra, como a compra avulsa), com o desconto já
+     aplicado (`diferencaEmCentavos`). Diferença de troca anterior ainda em
+     aberto é refeita; a paga abate. Mais barato, nada a cobrar: a sobra a
+     organização devolve por fora;
+   - **estornado:** só acompanha a regra nova.
+4. Regra que sai sem outra no lugar leva a cobrança junto, **menos a paga**:
+   `400 - O ingresso de <grupo> já foi pago. Troque por um ingresso de outro
+   grupo em vez de só retirar.`
 
 - Se a nova inscrição cair na waitlist em algum grupo, desfaz tudo: `400 -
   Não há vagas disponíveis no evento para o grupo selecionado`.
 - Roda com `tx` própria, então não entra no retry automático — conflito de
   serialização aqui sobe direto.
+- A passagem da lista de espera para o grupo (`movedUserFromWaitlistToEvent`)
+  não mudou: quem sai do grupo para dar a vaga sai como na remoção, com o
+  pagamento.
 
-Arquivo: `src/event/event.service.ts` (`updateUserFromEvent`).
+Arquivos: `src/event/event.service.ts` (`updateUserFromEvent`),
+`src/event/troca-de-ingresso.ts`. Testes em `troca-de-ingresso.spec.ts`.
+
+## Evento desligado
+
+`_registerUserInEventTx` recusa inscrição em evento `INACTIVE` (`400 - As
+inscrições deste evento estão fechadas`), para todo mundo: quem se inscreve,
+o admin pelo painel, a lista de espera andando e a troca de grupo. Vale para o
+evento recém-clonado, que nasce desligado enquanto é configurado. A loja já
+fechava assim. Desde 08/12/2026.
 
 ## Remoção do inscrito
 

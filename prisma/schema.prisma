@@ -688,6 +688,9 @@ model Payment {
   method             PaymentMethod
   status             PaymentStatus
   receivedFrom       PaymentReceived                @default(PENDING)
+  /// O que a pessoa deve: ingresso com o desconto da inscrição, mais os
+  /// produtos (`valorDoIngresso`). Até 08/12/2026 era o valor cheio, e o
+  /// desconto só entrava na cobrança.
   amount             Float
   createdAt          DateTime                       @default(now())
   updatedAt          DateTime                       @updatedAt
@@ -723,8 +726,17 @@ model Payment {
   /// `TreasuryPaymentLink`.
   treasuryLink TreasuryPaymentLink?
 
+  /// Diferença de troca de ingresso: o admin trocou o grupo de quem já tinha
+  /// pago, e o ingresso novo custa mais. O pagamento pago segue com o ingresso
+  /// novo, e esta cobrança é o que falta, ligada a ele. Sem regra nem produto
+  /// (`roleRegistrationId` nulo, como a compra avulsa); sai junto com ele.
+  differenceOfId String?
+  differenceOf   Payment?  @relation("DiferencaDoIngresso", fields: [differenceOfId], references: [id], onDelete: Cascade)
+  differences    Payment[] @relation("DiferencaDoIngresso")
+
   @@unique([userId, eventId, roleRegistrationId])
   @@index([eventId])
+  @@index([differenceOfId])
   @@map("payments")
 }
 
@@ -780,6 +792,11 @@ model PaymentCheckout {
   pixCode      String?
   pixExpiresAt DateTime?
 
+  /// Além deste, o banco tem `payment_checkouts_um_ativo_por_pagamento`: único
+  /// parcial em `paymentId` com `status = 'ACTIVE'`, criado à mão na migração
+  /// `20261208120000_diferenca_e_um_checkout_ativo` (o Prisma 4 não escreve
+  /// índice parcial). É a trava do clique duplo em "Pagar": se um
+  /// `migrate dev` propuser apagá-lo, recuse.
   @@index([paymentId])
   /// Atende a rota de webhook e a reconciliação, que chegam pelo par
   /// referência + casa

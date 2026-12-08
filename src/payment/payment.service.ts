@@ -56,6 +56,7 @@ import {
   emTransacaoSerializavel,
   reativarCompras,
 } from 'src/event/event-products';
+import { valorDoIngresso } from 'src/event/troca-de-ingresso';
 import { SELECT_MODULOS, cobraOnline } from 'src/planos/modulos';
 import { eventoTerminou } from 'src/certificado/certificado-regras';
 /**
@@ -192,6 +193,17 @@ const SELECT_ITEM_DE_PRODUTO = {
   },
 } satisfies Prisma.PaymentProductItemSelect;
 
+/** O ingresso de que uma diferença de troca é diferença: grupo e regra */
+const SELECT_REGRA = {
+  role: {
+    select: {
+      groupId: true,
+      description: true,
+      group: { select: { name: true } },
+    },
+  },
+} satisfies Prisma.EventOnUsersRolesRegistrationSelect;
+
 /**
  * O que a igreja tem a receber destes pagamentos, em centavos, pela mesma
  * conta da cobrança: cada ingresso pelo preço da regra e cada produto por
@@ -207,6 +219,9 @@ export function centavosACobrar(
       role?: { price?: number | null } | null;
     } | null;
     productItems?: { unitPrice: number; quantity: number }[];
+    /** diferença de troca de ingresso: cobra o `amount`, já com o desconto */
+    differenceOfId?: string | null;
+    amount?: number;
   }[],
 ): number {
   let ingressos = 0;
@@ -214,6 +229,10 @@ export function centavosACobrar(
   let desconto = 0;
 
   for (const pagamento of pagamentos) {
+    if (pagamento.differenceOfId) {
+      ingressos += Math.round((pagamento.amount ?? 0) * 100);
+      continue;
+    }
     const preco = pagamento.eventUserRole?.role?.price ?? 0;
     if (preco > 0) ingressos += Math.round(preco * 100);
     desconto += ((pagamento.eventUserRole?.discountPercent ?? 0) / 100) * preco;
@@ -456,6 +475,14 @@ export class PaymentService {
         include: {
           checkouts: true,
           eventUserRole: { select: { role: true, discountPercent: true } },
+          // diferença de troca: o nome do ingresso novo, para o item da cobrança
+          differenceOf: {
+            select: {
+              eventUserRole: {
+                select: { role: { select: { description: true } } },
+              },
+            },
+          },
           productItems: {
             include: {
               variant: {
@@ -609,11 +636,33 @@ export class PaymentService {
       }
 
       // se o pagamento tiver checkouts criados e ativos deve ferificar se eles estão ativos na api também
-      //caso algum checkout tive status difererente de awainting na api, deve atualizar o status no banco e cancelalr a operação
+      /**
+       * Cada checkout aberto é conferido no gateway que o criou.
+       *
+       * - Pago ou em análise: o dinheiro chegou (ou está chegando). Grava e
+       *   para aqui, para não cobrar de novo.
+       * - Recusado, cancelado ou vencido: aquele link acabou. Sai do
+       *   reaproveitamento e o checkout novo é criado neste mesmo clique —
+       *   antes o primeiro clique só gravava o status e pedia "atualize a
+       *   página", e só o segundo gerava o link.
+       * - Gateway que não está mais configurado na igreja: não há a quem
+       *   perguntar, e travar aqui deixava a pessoa sem pagar para sempre.
+       */
+      const encerrados = new Set<string>();
       if (activeCheckouts.length > 0) {
         for (const checkout of activeCheckouts) {
+          let casa: GatewayResolvido;
           try {
-            const casa = await this.casaDoCheckout(checkout, event.churchId);
+            casa = await this.casaDoCheckout(checkout, event.churchId);
+          } catch (error) {
+            this.logger.warn(
+              `Checkout ${checkout.checkoutId} de ${checkout.provider} sem integração para conferir; seguindo com um novo.`,
+            );
+            encerrados.add(checkout.checkoutId);
+            continue;
+          }
+
+          try {
             const charges = await casa.gateway.listCharges(
               checkout.referenceId,
               casa.context,
@@ -637,27 +686,35 @@ export class PaymentService {
               checkout.referenceId,
             );
 
-            if (statusConferido !== PaymentStatus.WAITING) {
-              //atualiza no banco
-              await this.prisma.paymentCheckout.updateMany({
-                where: { checkoutId: checkout.checkoutId },
-                data: { status: CheckoutStatus.INACTIVE },
-              });
-              await this.prisma.payment.updateMany({
-                where: { id: checkout.paymentId },
-                data: {
-                  status: statusConferido,
-                  method: chargeMaisRecente.method,
-                  payload: chargeMaisRecente.payload as Prisma.InputJsonValue,
-                  // mesma regra do retorno: o dado é do gateway
-                  receivedFrom: PaymentReceived.SYSTEM,
-                  provider: checkout.provider,
-                },
-              });
-              throw new BadRequestException(
-                `Alguns itens possuem pagamentos em andamento. Por favor, atualize a página.`,
-              );
+            if (statusConferido === PaymentStatus.WAITING) continue;
+
+            if (
+              statusConferido !== PaymentStatus.PAID &&
+              statusConferido !== PaymentStatus.IN_ANALYSIS
+            ) {
+              // o pagamento volta a WAITING com o checkout novo, lá embaixo
+              encerrados.add(checkout.checkoutId);
+              continue;
             }
+
+            await this.prisma.paymentCheckout.updateMany({
+              where: { checkoutId: checkout.checkoutId },
+              data: { status: CheckoutStatus.INACTIVE },
+            });
+            await this.prisma.payment.updateMany({
+              where: { id: checkout.paymentId },
+              data: {
+                status: statusConferido,
+                method: chargeMaisRecente.method,
+                payload: chargeMaisRecente.payload as Prisma.InputJsonValue,
+                // mesma regra do retorno: o dado é do gateway
+                receivedFrom: PaymentReceived.SYSTEM,
+                provider: checkout.provider,
+              },
+            });
+            throw new BadRequestException(
+              `Alguns itens possuem pagamentos em andamento. Por favor, atualize a página.`,
+            );
           } catch (error) {
             if (error instanceof GatewayResourceNotFoundError) {
               // mesmo com checkout ativo, nenhuma ordem foi criada na casa,
@@ -681,8 +738,14 @@ export class PaymentService {
       let reuseCheckout = false;
       let reuseLink = '';
 
-      // Reutilização de checkout
-      if (allHaveActive && activeCheckouts.length > 0) {
+      // Reutilização de checkout. Com algum encerrado, não: o link novo
+      // substitui todos, e o encerrado segue na invalidação lá embaixo — um
+      // link recusado do Checkout Pro ainda aceitaria outra tentativa.
+      if (
+        encerrados.size === 0 &&
+        allHaveActive &&
+        activeCheckouts.length > 0
+      ) {
         const uniqueIds = new Set(activeCheckouts.map((c) => c.checkoutId));
 
         if (uniqueIds.size === 1) {
@@ -812,7 +875,18 @@ export class PaymentService {
         0,
       );
 
-      if (!tickets.length && !produtos.length) {
+      // diferenças de troca de ingresso: o valor já vem com o desconto
+      const diferencas = unpaidPayments
+        .filter((p) => p.differenceOfId)
+        .map((p) => ({
+          referenceId: p.id,
+          description: `Diferença - ${
+            p.differenceOf?.eventUserRole?.role?.description ?? 'Ingresso'
+          }`,
+          unitAmountCents: Math.round(p.amount * 100),
+        }));
+
+      if (!tickets.length && !produtos.length && !diferencas.length) {
         throw new BadRequestException('No tickets found for payment');
       }
 
@@ -883,6 +957,13 @@ export class PaymentService {
               quantity: produto.quantity,
               unitAmountCents: Math.round(produto.unitPrice * 100),
             })),
+          ...diferencas
+            .filter((d) => d.unitAmountCents > 0)
+            .map((d) => ({
+              ...d,
+              name: `${d.description} (troca de ingresso) - ${event.name}`,
+              quantity: 1,
+            })),
         ],
       };
 
@@ -949,7 +1030,7 @@ export class PaymentService {
       // ============================
       // FASE 3 — Agora sim: grava tudo de uma vez (COM TRANSACTION MANTIDA)
       // ============================
-      await this.prisma.$transaction(
+      const gravacao = this.prisma.$transaction(
         async (tx) => {
           // 1. Inativa todos os checkouts antigos envolvidos
           if (checkoutIdsToInvalidate.length > 0) {
@@ -970,10 +1051,12 @@ export class PaymentService {
               link: linkPay,
               referenceId: pedido.referenceId,
               status: CheckoutStatus.ACTIVE,
-              // ingressos + produtos, sem desconto — o mesmo que os
-              // pagamentos somam em `amount`
+              // ingressos + produtos, sem desconto (os pagamentos, em
+              // `amount`, já vêm com ele)
               amount:
-                tickets.reduce((sum, t) => sum + t.price, 0) + totalDosProdutos,
+                tickets.reduce((sum, t) => sum + t.price, 0) +
+                totalDosProdutos +
+                diferencas.reduce((s, d) => s + d.unitAmountCents, 0) / 100,
               // O que a casa foi mandada cobrar, já com o desconto. `amount`
               // fica como está — soma dos ingressos, em reais, sem desconto —
               // porque é o que os relatórios leem; a baixa precisa do outro
@@ -1009,6 +1092,42 @@ export class PaymentService {
           maxWait: 5000, // tempo máximo esperando conexão
         },
       );
+
+      const recusa = await gravacao.then(
+        () => null,
+        (erro: unknown) => erro,
+      );
+      if (recusa) {
+        /**
+         * Clique duplo: os dois pedidos passaram juntos pela leitura, e o
+         * outro gravou primeiro. O banco só aceita um checkout ativo por
+         * pagamento (`payment_checkouts_um_ativo_por_pagamento`), então este
+         * é recusado: a cobrança que ele abriu no gateway é desfeita, e a
+         * pessoa recebe o link que ficou — e não um segundo, que pagaria em
+         * dobro.
+         */
+        if ((recusa as { code?: string })?.code !== 'P2002') throw recusa;
+
+        gateway
+          .inactivateCheckout(result.checkoutId, context)
+          .catch((err) =>
+            this.logger.error(
+              `Erro ao inativar o checkout repetido ${result.checkoutId}: ${
+                err?.message ?? err
+              }`,
+            ),
+          );
+        const vencedor = await this.prisma.paymentCheckout.findFirst({
+          where: {
+            paymentId: { in: unpaidPayments.map((p) => p.id) },
+            status: CheckoutStatus.ACTIVE,
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (!vencedor) throw recusa;
+
+        return { message: 'Checkout already exists', link: vencedor.link };
+      }
 
       return {
         message: 'checkout created',
@@ -1259,6 +1378,13 @@ export class PaymentService {
     pagoEmCentavos?: number | null,
   ) {
     try {
+      if (
+        status === PaymentStatus.REFUNDED &&
+        (await this.estornarPago(referenceId, escopo))
+      ) {
+        return { message: 'Webhook de pagamento atualizado com sucesso' };
+      }
+
       await this.prisma.$transaction(
         async (tx) => {
           const paymentCheckout = await tx.paymentCheckout.findMany({
@@ -1335,6 +1461,66 @@ export class PaymentService {
       );
     }
   }
+  /**
+   * Estorno ou contestação de um pagamento já pago. Antes o retorno parava no
+   * "já está pago" e a inscrição seguia paga com o dinheiro devolvido.
+   *
+   * O aviso sozinho não basta para desfazer uma baixa: o estado é conferido
+   * no gateway que criou o checkout, com a credencial da igreja. Devolve se a
+   * cobrança era paga (e então o resto do retorno não tem o que fazer).
+   */
+  private async estornarPago(
+    referenceId: string,
+    escopo?: EscopoDaCasa,
+  ): Promise<boolean> {
+    const checkouts = await this.prisma.paymentCheckout.findMany({
+      where: { referenceId, ...this.filtroDaCasa(escopo) },
+      include: { payment: { select: { status: true, eventId: true } } },
+    });
+    const checkout = checkouts[0];
+    if (!checkout || checkout.payment.status !== PaymentStatus.PAID) {
+      return false;
+    }
+
+    const evento = await this.prisma.event.findUnique({
+      where: { id: checkout.payment.eventId ?? '' },
+      select: { churchId: true },
+    });
+    const casa = await this.casaDoCheckout(checkout, evento?.churchId ?? '');
+    const charges = await casa.gateway.listCharges(
+      referenceId,
+      casa.context,
+      checkout.checkoutId,
+    );
+    const maisRecente = charges.length
+      ? charges.reduce((atual, item) =>
+          item.createdAt > atual.createdAt ? item : atual,
+        )
+      : null;
+
+    if (maisRecente?.status !== PaymentStatus.REFUNDED) {
+      this.logger.warn(
+        `Aviso de estorno para ${referenceId} sem estorno no gateway (${
+          maisRecente?.status ?? 'sem cobrança'
+        }); mantido como pago.`,
+      );
+      return true;
+    }
+
+    await this.prisma.payment.updateMany({
+      where: {
+        id: { in: checkouts.map((c) => c.paymentId) },
+        status: PaymentStatus.PAID,
+      },
+      data: {
+        status: PaymentStatus.REFUNDED,
+        payload: maisRecente.payload as Prisma.InputJsonValue,
+        provider: checkout.provider,
+      },
+    });
+    return true;
+  }
+
   async updatePaymentCheckoutWebhook(
     checkoutId: string,
     status: CheckoutStatus,
@@ -1376,8 +1562,11 @@ export class PaymentService {
             eventOnUsers: {
               include: { event: { select: { id: true, name: true } } },
             },
+            // o preço do ingresso: o desconto muda o valor devido
+            role: { select: { price: true } },
           },
         },
+        productItems: { select: { unitPrice: true, quantity: true } },
       },
     });
     if (!payment) {
@@ -1442,10 +1631,21 @@ export class PaymentService {
           // Ausente é "não mexi"; zero é "sem desconto" e grava nulo. Antes só
           // um id gravava, e escolher "Nenhum" não tirava o desconto.
           ...(payload.discountPercent !== undefined &&
-            payment.roleRegistrationId && {
+            payment.eventUserRole && {
               eventUserRole: {
                 update: { discountPercent: payload.discountPercent || null },
               },
+              /**
+               * O valor acompanha o desconto. Antes só a cobrança o aplicava
+               * (`centavosACobrar`): o painel, os cards, o dashboard e a
+               * tesouraria liam o `amount` cheio, e dar desconto não mudava
+               * número nenhum na tela.
+               */
+              amount: valorDoIngresso(
+                payment.eventUserRole.role.price,
+                payment.productItems,
+                payload.discountPercent,
+              ),
             }),
           payload: {
             ...(typeof payment.payload === 'object' && payment.payload !== null
@@ -1603,6 +1803,7 @@ export class PaymentService {
                 select: {
                   groupId: true,
                   description: true,
+                  price: true,
                   group: { select: { name: true } },
                 },
               },
@@ -1628,9 +1829,16 @@ export class PaymentService {
           ...(eventId && { eventId }),
           ...(userId && { userId }),
           roleRegistrationId: null,
-          productItems: { some: {} },
+          // compra avulsa de produto, ou diferença de troca de ingresso
+          OR: [
+            { productItems: { some: {} } },
+            { differenceOfId: { not: null } },
+          ],
         },
-        include: { productItems: { select: SELECT_ITEM_DE_PRODUTO } },
+        include: {
+          productItems: { select: SELECT_ITEM_DE_PRODUTO },
+          differenceOf: { select: { eventUserRole: { select: SELECT_REGRA } } },
+        },
         orderBy: { createdAt: 'asc' },
       }),
     ]);
@@ -1646,6 +1854,8 @@ export class PaymentService {
           groupName: rr.role?.group?.name,
           roleName: rr.role?.description,
           discountPercent: rr.discountPercent,
+          // o preço cheio do ingresso: o painel mostra quanto o desconto tirou
+          rolePrice: rr.role?.price,
         })),
     );
 
@@ -1659,11 +1869,22 @@ export class PaymentService {
     });
     const pessoaPorId = new Map(pessoas.map((pessoa) => [pessoa.id, pessoa]));
 
-    const linhasAvulsas = comprasAvulsas.map((compra) => ({
-      ...pessoaPorId.get(compra.userId!),
-      ...compra,
-      purchaseType: 'PRODUCTS' as const,
-    }));
+    const linhasAvulsas = comprasAvulsas.map(({ differenceOf, ...compra }) => {
+      // a diferença fica no grupo do ingresso de que ela é diferença
+      const regra = differenceOf?.eventUserRole?.role;
+      return {
+        ...pessoaPorId.get(compra.userId!),
+        ...compra,
+        purchaseType: compra.differenceOfId
+          ? ('DIFFERENCE' as const)
+          : ('PRODUCTS' as const),
+        ...(regra && {
+          groupId: regra.groupId,
+          groupName: regra.group?.name,
+          roleName: regra.description,
+        }),
+      };
+    });
 
     return this.comQuemDeuBaixa([...linhasDeInscricao, ...linhasAvulsas]);
   }
@@ -1957,8 +2178,7 @@ export class PaymentService {
                   select: {
                     status: true,
                     method: true,
-                    // ingresso + produtos, **sem** desconto (é assim que a
-                    // cobrança grava); o desconto é aplicado na resposta
+                    // ingresso (com o desconto) + produtos
                     amount: true,
                     productItems: { select: SELECT_ITEM_DE_PRODUTO },
                   },
@@ -1995,7 +2215,11 @@ export class PaymentService {
             userId,
             eventId: { in: events.map((event) => event.id) },
             roleRegistrationId: null,
-            productItems: { some: {} },
+            // e a diferença de troca de ingresso, que também se paga à parte
+            OR: [
+              { productItems: { some: {} } },
+              { differenceOfId: { not: null } },
+            ],
           },
           select: {
             id: true,
@@ -2005,6 +2229,9 @@ export class PaymentService {
             amount: true,
             createdAt: true,
             productItems: { select: SELECT_ITEM_DE_PRODUTO },
+            differenceOf: {
+              select: { eventUserRole: { select: SELECT_REGRA } },
+            },
           },
           orderBy: { createdAt: 'asc' },
         })
@@ -2023,12 +2250,27 @@ export class PaymentService {
       ),
     );
 
+    // plano e gateway ligado, a mesma pergunta da página do evento
+    // (`chargesOnline`): só o plano mostrava "Pagar" em igreja sem gateway, e o
+    // clique dava 503
+    const cobraPorIgreja = new Map(
+      await Promise.all(
+        [...new Set(events.map((e) => e.churchId))].map(
+          async (churchId) =>
+            [
+              churchId,
+              await this.registry.igrejaCobraOnline(churchId),
+            ] as const,
+        ),
+      ),
+    );
+
     return events.map((event) => ({
       eventId: event.id,
       eventName: event.name,
       data: event.data,
-      // o nome antigo, para a tela: agora sai do plano da igreja
-      modulePayment: cobraOnline(event.church),
+      // o nome antigo, para a tela
+      modulePayment: cobraPorIgreja.get(event.churchId) ?? false,
       // a taxa de serviço repassada ao inscrito (Pix na tela / checkout), para
       // o modal de pagamento mostrar junto do valor; nula sem repasse
       serviceFee: taxasPorIgreja.get(event.churchId) ?? null,
@@ -2056,23 +2298,27 @@ export class PaymentService {
           /**
            * O que a pessoa paga: ingresso + produtos, **com** o desconto da
            * inscrição — o mesmo que a cobrança calcula (o desconto vale só
-           * sobre o ingresso). `Payment.amount` é sem desconto; mandar ele
-           * cru fazia Minhas Inscrições anunciar o valor cheio (e a taxa de
-           * serviço sobre ele) numa inscrição com desconto.
+           * sobre o ingresso). Desde 08/12/2026 o `Payment.amount` já é
+           * gravado assim (`valorDoIngresso`); antes era cheio e a conta do
+           * desconto morava aqui.
            */
-          amount:
-            Math.round(
-              ((r.payment?.amount ?? r.role.price) -
-                ((r.discountPercent ?? 0) / 100) * r.role.price) *
-                100,
-            ) / 100,
+          amount: r.payment?.amount ?? r.role.price,
           products: r.payment?.productItems ?? [],
         })),
       ),
 
       productPurchases: comprasAvulsas
         .filter((compra) => compra.eventId === event.id)
-        .map(({ eventId: _evento, ...compra }) => compra),
+        .map(({ eventId: _evento, differenceOf, ...compra }) => ({
+          ...compra,
+          /** diferença de troca de ingresso: o ingresso novo; nulo na compra */
+          difference: differenceOf?.eventUserRole
+            ? {
+                group: differenceOf.eventUserRole.role.group.name,
+                description: differenceOf.eventUserRole.role.description,
+              }
+            : null,
+        })),
 
       waitlistRoles: event.waitlist.map((w) => ({
         roleId: w.rolesRegistration!.id,
