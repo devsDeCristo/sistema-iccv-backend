@@ -197,6 +197,13 @@ A janela de abertura/fechamento de cada grupo (`active`, `opensAt`,
 `closesAt`) já está documentada em `docs/inscricao-em-grupos.md` — não é
 repetida aqui.
 
+**Ordem (`position`):** a posição do grupo no array `groupRoles` salvo vira a
+`position` dele, no `create` e no `update`. `findOne`, `findOneClear` e o
+`clonar` devolvem os grupos por `position` e, na mesma posição, pelo nome em
+ordem alfabética. É essa a ordem da tela de edição e da página do evento.
+Grupos de antes da migration `20261209100000_ordem_dos_grupos` ficam todos em
+0, então saem em ordem alfabética até o evento ser salvo de novo.
+
 ## Clonar evento (`POST /events/:idEvent/clonar`)
 
 Cria um evento novo com as configurações de outro. O corpo traz só o que não

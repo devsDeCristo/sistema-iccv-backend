@@ -665,6 +665,9 @@ model GroupRoles {
   /// Até quando recebe. Nulo: sem fim. Dois grupos com janelas seguidas são
   /// lotes que trocam sozinhos.
   closesAt DateTime?
+  /// Ordem na tela de edição e na página do evento: a posição do grupo na
+  /// lista que o admin salvou.
+  position Int                 @default(0)
 
   @@index([eventId])
   @@map("group_roles")

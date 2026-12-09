@@ -2073,8 +2073,9 @@ export class EventService {
               data: data.data as Prisma.JsonObject,
               churchId,
               groupRoles: {
-                create: data.groupRoles?.map((gr) => ({
+                create: data.groupRoles?.map((gr, position) => ({
                   name: gr.name,
+                  position,
                   capacity: gr.capacity,
                   link: this.normalizeGroupLink(gr.link),
                   ...janelaRecebida(gr),
@@ -2229,7 +2230,10 @@ export class EventService {
     const origem = await this.prisma.event.findUnique({
       where: { id: idOrigem },
       include: {
-        groupRoles: { include: { roles: true } },
+        groupRoles: {
+          include: { roles: true },
+          orderBy: [{ position: 'asc' }, { name: 'asc' }],
+        },
         products: { include: { variants: true } },
         certConfig: true,
         bedrooms: true,
@@ -2753,6 +2757,7 @@ export class EventService {
                 },
               },
             },
+            orderBy: [{ position: 'asc' }, { name: 'asc' }],
           },
           products: {
             include: { variants: { orderBy: { name: 'asc' } } },
@@ -2850,6 +2855,7 @@ export class EventService {
           include: {
             roles: true,
           },
+          orderBy: [{ position: 'asc' }, { name: 'asc' }],
         },
       },
     });
@@ -3193,7 +3199,8 @@ export class EventService {
       }
 
       // CRIAR / ATUALIZAR GRUPOS E ROLES
-      for (const group of updateEvent.groupRoles) {
+      // a posição na lista salva é a ordem do grupo
+      for (const [position, group] of updateEvent.groupRoles.entries()) {
         let groupId = group.id;
 
         if (groupId && dbGroups.has(groupId)) {
@@ -3205,6 +3212,7 @@ export class EventService {
                 capacity: group.capacity,
                 link: this.normalizeGroupLink(group.link),
                 ...janelaRecebida(group),
+                position,
               },
             }),
           );
@@ -3215,6 +3223,7 @@ export class EventService {
               capacity: group.capacity,
               link: this.normalizeGroupLink(group.link),
               ...janelaRecebida(group),
+              position,
               eventId: id,
             },
           });
