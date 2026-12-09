@@ -56,6 +56,10 @@ import { notificarPedidoDeMembro } from 'src/notificacoes/notificar';
 import { caminhosDosCurriculos } from 'src/oportunidades/formulario';
 import { apagarDoBucket } from 'src/oportunidades/bucket';
 import { loginsBloqueados } from 'src/auth/protecao-de-login';
+import { nascimentoNoFuturo } from 'src/utils/age';
+
+const NASCIMENTO_NO_FUTURO =
+  'A data de nascimento não pode ser hoje nem no futuro.';
 
 /** A senha de quem é cadastrado pelo painel, até a pessoa redefinir */
 const SENHA_PADRAO =
@@ -103,6 +107,9 @@ export class UserService {
     // responsável do menor nunca era pedido (ver docs/inscricoes.md)
     if (!data.birthday || isNaN(new Date(data.birthday).getTime())) {
       throw new BadRequestException('Informe a data de nascimento.');
+    }
+    if (nascimentoNoFuturo(data.birthday)) {
+      throw new BadRequestException(NASCIMENTO_NO_FUTURO);
     }
 
     // fora do try: igreja inválida é 400, e não o 500 genérico lá de baixo
@@ -856,6 +863,10 @@ export class UserService {
     // depois só o admin ou a tesouraria da igreja, em Membros
     delete data.requestedChurchId;
     delete data.otherChurchName;
+
+    if (data.birthday && nascimentoNoFuturo(data.birthday)) {
+      throw new BadRequestException(NASCIMENTO_NO_FUTURO);
+    }
 
     /** vínculos a gravar; `undefined` significa "não mexi neles" */
     let vinculosParaSalvar: VinculoDeIgreja[] | undefined;

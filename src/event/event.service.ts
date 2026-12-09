@@ -1060,11 +1060,14 @@ export class EventService {
       eventTitle: escapeHtml(event.name),
       eventDescription: escapeHtml(data?.description ?? ''),
       userName: escapeHtml(user.fullName),
-      eventDate: `${new Date(
-        event.startDate,
-      ).toLocaleDateString()} a ${new Date(
-        event.endDate,
-      ).toLocaleDateString()}`,
+      // sem locale, sai no do servidor (en-US: mês/dia/ano)
+      eventDate: [event.startDate, event.endDate]
+        .map((d) =>
+          new Date(d).toLocaleDateString('pt-BR', {
+            timeZone: 'America/Sao_Paulo',
+          }),
+        )
+        .join(' a '),
       INSERT_TICKETS: await this.renderTickets(tickets),
       EVENT_BANNER: this.renderEventBanner(data),
       LOCAL: escapeHtml(LOCAL),

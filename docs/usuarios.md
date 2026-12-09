@@ -316,3 +316,10 @@ pode ser apagado.
 `birthday` ou com data inválida. Antes o `new Date(null)` gravava 01/01/1970,
 e a pessoa virava adulta para o termo do menor. A checagem vem depois da do
 e-mail repetido, que segue respondendo 409. Teste em `email-repetido.spec.ts`.
+
+**Nascimento hoje ou no futuro (09/12/2026):** `create` e `update` recusam com
+400 ("A data de nascimento não pode ser hoje nem no futuro."), comparando o dia
+no calendário de Brasília (`nascimentoNoFuturo`, em `src/utils/age.ts`). No
+`update` só vale quando o corpo traz `birthday`. Motivo: no celular o seletor
+de data do site abria com hoje marcado e muita gente confirmava sem escolher.
+Os cadastros que já entraram assim não foram corrigidos.

@@ -74,6 +74,9 @@ assunto `Confirmação de inscrição no evento <nome>`. Monta:
   ticket;
 - **Local:** monta a partir dos campos livres do evento (nome do local,
   cidade/estado, bairro, endereço, CEP, número);
+- **Data:** início e fim em dd/mm/aaaa, no horário de Brasília (`pt-BR`,
+  `America/Sao_Paulo`). Até 09/12/2026 saía no locale do servidor, e em
+  en-US virava mês/dia/ano;
 - Todo valor que vai para dentro do HTML é escapado (`escapeHtml`) antes de
   entrar no template — inclusive os que vêm de campo livre do evento — para
   não permitir HTML/JS injetado no e-mail.

@@ -58,6 +58,18 @@ describe('UserService — e-mail repetido', () => {
     expect(prisma.user.create).not.toHaveBeenCalled();
   });
 
+  it('nascimento hoje ou no futuro: 400, nada gravado', async () => {
+    const { servico, prisma } = montar([]);
+    const amanha = new Date(Date.now() + 86_400_000);
+
+    for (const birthday of [new Date(), amanha]) {
+      await expect(
+        servico.create({ cpf: '1', email: 'novo@gmail.com', birthday } as any),
+      ).rejects.toThrow('A data de nascimento não pode ser hoje nem no futuro.');
+    }
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
   it('trocar para e-mail de outro: 409, nada gravado', async () => {
     const { servico, prisma } = montar(['usado@gmail.com']);
 
