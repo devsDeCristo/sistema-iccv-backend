@@ -256,7 +256,9 @@ O PDF (A4, cabeçalho e rodapé com número de página, nas cores do sistema:
 - **Logo:** a mesma da barra do topo do front, copiada em
   `src/event/assets/logo-ic.svg` e embutida no HTML (o SVG não tem cor
   própria: branco na faixa, índigo no cabeçalho de cada página). É lida de
-  `src/` em tempo de execução, como as artes do crachá.
+  `src/` em tempo de execução, como as artes do crachá, e por isso o
+  `Dockerfile` copia `src/event/assets` para a imagem. Sem o arquivo, o PDF
+  sai sem a logo, em vez de falhar.
 - **Uma seção por grupo, cada uma numa página:** ficha (inscritos e vagas,
   ocupação, abertura, encerramento, primeira e última inscrição, quando
   esgotou, tempo até esgotar, hora mais movimentada, reposições da espera e

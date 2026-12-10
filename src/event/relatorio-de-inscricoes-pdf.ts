@@ -29,10 +29,20 @@ export type EventoDoRelatorio = { name: string; periodo: string };
  */
 let svgDaLogo: string | undefined;
 function logo(altura: string, cor: string): string {
-  svgDaLogo ??= readFileSync(
-    join(process.cwd(), 'src', 'event', 'assets', 'logo-ic.svg'),
-    'utf8',
-  ).replace(/<svg[^>]*?(viewBox="[^"]*")[^>]*>/, '<svg $1 xmlns="http://www.w3.org/2000/svg">');
+  if (svgDaLogo === undefined) {
+    try {
+      svgDaLogo = readFileSync(
+        join(process.cwd(), 'src', 'event', 'assets', 'logo-ic.svg'),
+        'utf8',
+      ).replace(
+        /<svg[^>]*?(viewBox="[^"]*")[^>]*>/,
+        '<svg $1 xmlns="http://www.w3.org/2000/svg">',
+      );
+    } catch {
+      // sem o arquivo (imagem montada sem a pasta), o PDF sai sem a logo
+      svgDaLogo = '';
+    }
+  }
   return svgDaLogo.replace(
     '<svg ',
     `<svg style="height: ${altura}; width: auto; fill: ${cor}; flex-shrink: 0;" `,

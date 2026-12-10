@@ -92,6 +92,9 @@ COPY src/mail/templates ./src/mail/templates
 # artes fixas do crachá, lidas do mesmo jeito (process.cwd()/src/...)
 COPY src/cracha/assets ./src/cracha/assets
 
+# logo do sistema no relatório de inscrições, lida do mesmo jeito
+COPY src/event/assets ./src/event/assets
+
 COPY start.sh ./start.sh
 RUN chmod +x ./start.sh
 
