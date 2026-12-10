@@ -41,6 +41,14 @@ import {
   validarProdutos,
 } from './event-products';
 import { grupoFechado, janelaRecebida } from './event-groups';
+import { montarRelatorio } from './relatorio-de-inscricoes';
+import {
+  EventoDoRelatorio,
+  cabecalhoDoRelatorio,
+  htmlDoRelatorio,
+  rodapeDoRelatorio,
+} from './relatorio-de-inscricoes-pdf';
+import { comFonteEmbutida } from 'src/quadrante/quadrante-pdf';
 import {
   STATUS_JA_PAGOS,
   diferencaEmCentavos,
@@ -2216,6 +2224,134 @@ export class EventService {
   }
 
   /**
+   * Relatório de inscrições (picos e tempo até esgotar) dos grupos pedidos;
+   * sem `grupoIds`, de todos. A igreja já foi conferida pelo
+   * `EventTenantGuard`, e o filtro por `eventId` impede id de grupo de outro
+   * evento. Contas em `montarRelatorio`.
+   */
+  async relatorioDeInscricoes(eventId: string, grupoIds?: string[]) {
+    const event = await this.prisma.event.findUnique({
+      where: { id: eventId },
+      select: {
+        id: true,
+        name: true,
+        startDate: true,
+        endDate: true,
+      },
+    });
+    if (!event) throw new NotFoundException('Evento não encontrado');
+
+    const grupos = await this.prisma.groupRoles.findMany({
+      where: {
+        eventId,
+        ...(grupoIds?.length ? { id: { in: grupoIds } } : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        capacity: true,
+        opensAt: true,
+        closesAt: true,
+      },
+      orderBy: [{ position: 'asc' }, { name: 'asc' }],
+    });
+    if (!grupos.length) {
+      throw new BadRequestException('Escolha ao menos um grupo do evento');
+    }
+    const ids = grupos.map((g) => g.id);
+
+    const [inscricoes, espera] = await Promise.all([
+      this.prisma.eventOnUsersRolesRegistration.findMany({
+        where: { eventId, role: { groupId: { in: ids } } },
+        select: {
+          userId: true,
+          createdAt: true,
+          waitlistedAt: true,
+          role: { select: { groupId: true } },
+        },
+      }),
+      this.prisma.waitlist.findMany({
+        where: { eventId, rolesRegistration: { groupId: { in: ids } } },
+        select: {
+          createdAt: true,
+          rolesRegistration: { select: { groupId: true } },
+        },
+      }),
+    ]);
+
+    return {
+      evento: event,
+      todosOsGrupos: !grupoIds?.length,
+      ...montarRelatorio(
+        grupos,
+        inscricoes.map((i) => ({
+          userId: i.userId,
+          createdAt: i.createdAt,
+          waitlistedAt: i.waitlistedAt,
+          groupId: i.role.groupId,
+        })),
+        espera.map((e) => ({
+          createdAt: e.createdAt,
+          groupId: e.rolesRegistration!.groupId,
+        })),
+      ),
+    };
+  }
+
+  /** O relatório de inscrições em PDF, desenhado pelo Chrome da fila */
+  async relatorioDeInscricoesPdf(eventId: string, grupoIds?: string[]) {
+    // sob demanda: o puppeteer é ESM e pesado, e este serviço é carregado por
+    // muita coisa (inclusive os testes) que nunca gera PDF. Caminho relativo:
+    // o atalho `src/` não é reescrito no import dinâmico do build
+    const { novaPagina, prepararNavegador } = await import('../pdf/navegador');
+    const [{ evento, todosOsGrupos, ...relatorio }] = await Promise.all([
+      this.relatorioDeInscricoes(eventId, grupoIds),
+      prepararNavegador(),
+    ]);
+    const doPdf: EventoDoRelatorio = {
+      name: evento.name,
+      periodo: [evento.startDate, evento.endDate]
+        .map((d) =>
+          d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }),
+        )
+        .join(' a '),
+    };
+
+    const page = await novaPagina();
+    let buffer: Uint8Array;
+    try {
+      await page.setContent(
+        await comFonteEmbutida(
+          htmlDoRelatorio(doPdf, relatorio, todosOsGrupos, new Date()),
+        ),
+        { waitUntil: 'load' },
+      );
+      await page.evaluate(() => document.fonts.ready);
+      buffer = await page.pdf({
+        printBackground: true,
+        preferCSSPageSize: true,
+        displayHeaderFooter: true,
+        headerTemplate: cabecalhoDoRelatorio(doPdf),
+        footerTemplate: rodapeDoRelatorio(doPdf),
+      });
+    } finally {
+      await page.close();
+    }
+
+    const slug = evento.name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .toLowerCase();
+
+    return {
+      buffer: Buffer.from(buffer),
+      fileName: `relatorio-de-inscricoes-${slug || 'evento'}.pdf`,
+    };
+  }
+
+  /**
    * Um evento novo com as configurações de outro: dados e textos, grupos e
    * ingressos, loja, certificado e a estrutura de quartos, equipes e
    * transportes — vazia. Inscrições, lista de espera, pagamentos, check-in,
@@ -4027,6 +4163,18 @@ export class EventService {
             'Não há vagas disponíveis no evento para nesse grupo',
           );
         }
+
+        // reposição de vaga, e não inscrição nova: o relatório separa as duas
+        await tx.eventOnUsersRolesRegistration.update({
+          where: {
+            userId_eventId_roleRegistrationId: {
+              userId,
+              eventId,
+              roleRegistrationId: waitlistEntry.roleRegistrationId!,
+            },
+          },
+          data: { waitlistedAt: waitlistEntry.createdAt },
+        });
 
         return registration;
       },

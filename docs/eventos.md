@@ -239,6 +239,70 @@ Arquivos: `src/event/event.service.ts` (método `clonar`),
 `src/event/clonar-evento.spec.ts`, `ClonarEventoDto` em
 `src/event/dto/event.dto.ts`.
 
+## Relatório de inscrições (`GET /events/:idEvent/relatorio-de-inscricoes`)
+
+Devolve um PDF com os picos de inscrição e o tempo até esgotar de cada grupo.
+`?grupos=id1,id2` escolhe os grupos (ausente: todos); id de grupo de outro
+evento é ignorado, e nenhum grupo válido é `400`. `ADMIN_ROLES` mais o admin
+do evento, com a igreja conferida pelo `EventTenantGuard`. Passa pela fila de
+PDFs (`naFilaDaRequisicao`, ver `docs/crachas-e-pdf.md`).
+
+O PDF (A4, cabeçalho e rodapé com número de página, nas cores do sistema:
+índigo `#1C0F4D`, azul `#2563EB` e violeta `#7C3AED` para o pico):
+
+- **Faixa de título:** nome do evento, período, grupos escolhidos e quando foi
+  gerado, com a logo do sistema em branco à direita. Não há visão geral do
+  evento: o relatório é por grupo.
+- **Logo:** a mesma da barra do topo do front, copiada em
+  `src/event/assets/logo-ic.svg` e embutida no HTML (o SVG não tem cor
+  própria: branco na faixa, índigo no cabeçalho de cada página). É lida de
+  `src/` em tempo de execução, como as artes do crachá.
+- **Uma seção por grupo, cada uma numa página:** ficha (inscritos e vagas,
+  ocupação, abertura, encerramento, primeira e última inscrição, quando
+  esgotou, tempo até esgotar, hora mais movimentada, reposições da espera e
+  quantos ainda esperam) e três gráficos:
+  - **Ritmo das inscrições:** total acumulado de inscrições diretas do início
+    ao fim, com a linha de vagas, a hora de pico demarcada (faixa violeta, com
+    largura mínima para não sumir num período de semanas) e as linhas de
+    início (abertura do grupo, ou a primeira inscrição se veio antes) e de fim
+    ("Esgotou", ou a última inscrição). A ponta da curva diz quantas são
+    diretas e quantas vieram da espera;
+  - **Inscrições por dia**, com o dia de pico em violeta;
+  - **Inscrições por hora no dia de pico**.
+- Uma nota no fim explica reposição, "esgotou em" e horários.
+
+Regras:
+
+- **Data da entrada no grupo:** `EventOnUsersRolesRegistration.createdAt`
+  (migration `20261209110000_data_da_inscricao_no_grupo`). As linhas antigas
+  herdaram a data da inscrição no evento (`EventOnUsers.createdAt`). Não dá
+  para usar só essa: quem entra num segundo grupo dias depois contaria na data
+  do primeiro. A troca de grupo pelo admin mantém a data.
+- **Reposição de vaga:** quando alguém desiste e a lista de espera anda, quem
+  entra fica com a data da promoção, às vezes meses depois. Isso não é procura
+  nova, e contado como inscrição empurrava o "esgotou em" e a "última
+  inscrição" para meses depois. Por isso:
+  - `movedUserFromWaitlistToEvent` grava em `waitlistedAt` quando a pessoa
+    entrou na espera (migration `20261209120000_inscricao_vinda_da_espera`);
+  - é reposição quem tem `waitlistedAt` ou entrou depois de o grupo esgotar
+    (as promoções anteriores a 09/12/2026, que não têm a marca);
+  - picos, ritmo, primeira e última inscrição contam só as diretas. Inscritos
+    e ocupação contam todas.
+- **Esgotou em:** o que vier primeiro: a inscrição direta de número
+  `capacity`, ou a primeira pessoa na lista de espera do grupo (as que ainda
+  esperam e o `waitlistedAt` de quem já foi promovido). A lista de espera só
+  recebe gente com o grupo cheio.
+- **Tempo até esgotar:** de `opensAt` do grupo até `esgotouEm`; sem
+  `opensAt`, da primeira inscrição do grupo.
+- **Dias e horas:** em Brasília (`America/Sao_Paulo`). O gráfico por dia não
+  pula dia sem inscrição; o por hora mostra as 24 horas do dia de pico.
+
+Arquivos: `src/event/relatorio-de-inscricoes.ts` (`montarRelatorio`, as
+contas), `src/event/relatorio-de-inscricoes-pdf.ts` (HTML e gráficos SVG),
+`src/event/relatorio-de-inscricoes.spec.ts`, métodos `relatorioDeInscricoes`
+e `relatorioDeInscricoesPdf` em `src/event/event.service.ts`. A fonte vem de
+`src/quadrante/quadrante-pdf.ts`.
+
 ## Exclusão do evento
 
 | Quem pode | Bloqueios |
@@ -265,6 +329,7 @@ Arquivo: `src/event/event.service.ts` (método `remove`), rota
 | `GET` | `/events/:id` | Qualquer autenticado | `?painel=true` restringe às igrejas administradas (fora disso, `404`); `?embedImages=true` inclui `logoBase64`/`coverBase64`, só para geração de PDF. |
 | `PUT` | `/events/:idEvent` | `ADMIN_ROLES` | Edita evento, grupos, produtos e imagens; só admin da igreja do evento (ou super admin, que também pode mover o evento de igreja). |
 | `POST` | `/events/:idEvent/clonar` | `ADMIN_ROLES` | Ver seção "Clonar evento". |
+| `GET` | `/events/:idEvent/relatorio-de-inscricoes` | `ADMIN_ROLES` (+ admin do evento) | PDF; ver seção "Relatório de inscrições". |
 | `DELETE` | `/events/:idEvent` | `Role.DEV` | Ver seção "Exclusão do evento". |
 
 Todas as rotas passam por `EventTenantGuard`, que resolve a igreja do

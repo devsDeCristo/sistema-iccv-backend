@@ -8,10 +8,13 @@ import {
   Put,
   Query,
   Req,
+  Res,
   UseGuards,
   UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
+import { Response } from 'express';
+import { naFilaDaRequisicao } from 'src/pdf/fila';
 import { EventService } from './event.service';
 import {
   ClonarEventoDto,
@@ -220,6 +223,35 @@ export class EventController {
   @Get(':idEvent/users')
   async findUsers(@Param('idEvent') idEvent: string, @Req() req: any) {
     return this.eventService.findUsers(idEvent, req.user?.userId);
+  }
+
+  @ApiOperation({
+    summary:
+      'Relatório de inscrições em PDF: picos e tempo até esgotar cada grupo',
+  })
+  @ApiQuery({
+    name: 'grupos',
+    required: false,
+    description: 'Ids dos grupos separados por vírgula; ausente, todos',
+  })
+  @Roles(...ADMIN_ROLES)
+  @Get(':idEvent/relatorio-de-inscricoes')
+  async relatorioDeInscricoes(
+    @Param('idEvent') idEvent: string,
+    @Req() req: any,
+    @Res() res: Response,
+    @Query('grupos') grupos?: string,
+  ) {
+    // um PDF de cada vez no servidor — ver `src/pdf/fila.ts`
+    const { buffer, fileName } = await naFilaDaRequisicao(req, res, () =>
+      this.eventService.relatorioDeInscricoesPdf(
+        idEvent,
+        grupos?.split(',').filter(Boolean),
+      ),
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.send(buffer);
   }
 
   @ApiOperation({ summary: 'Remove user to event' })

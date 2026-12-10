@@ -186,7 +186,7 @@ function icone(nome: keyof typeof ICONES): string {
 const FONTE = `'Nunito', 'Helvetica Neue', Helvetica, Arial, sans-serif`;
 const URL_DA_FONTE =
   'https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=block';
-const LINK_DA_FONTE = linkDaFonte(URL_DA_FONTE);
+export const LINK_DA_FONTE = linkDaFonte(URL_DA_FONTE);
 
 /** Troca o `<link>` da Nunito pela fonte embutida — ver `src/pdf/fonte.ts` */
 export function comFonteEmbutida(html: string): Promise<string> {

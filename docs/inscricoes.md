@@ -52,7 +52,10 @@ sozinho), conta uma vez, por grupo pedido, quantas
 usuário que sai do grupo (e a `EventOnUsers` dele, se não sobrar role
 nenhuma no evento) e chama `registerUserInEvent` para matricular quem
 estava esperando. Sem vaga mesmo assim, desfaz tudo com `400 - Não há vagas
-disponíveis no evento para nesse grupo`.
+disponíveis no evento para nesse grupo`. A inscrição criada guarda em
+`waitlistedAt` quando a pessoa entrou na espera (desde 09/12/2026): o
+relatório de inscrições a conta como reposição de vaga, e não como procura
+nova (ver `docs/eventos.md`).
 
 Arquivos: `src/event/event.service.ts` (`findUsersInWaitlist`,
 `removeUserFromWaitlist`, `movedUserFromWaitlistToEvent`),

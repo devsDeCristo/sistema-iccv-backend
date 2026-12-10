@@ -49,7 +49,7 @@ O módulo carrega comentários de motivo no próprio código — resumo do que e
 
 ## Fila de geração (`src/pdf/fila.ts`)
 
-Os PDFs gerados no servidor (crachás e quadrante) passam por uma fila única:
+Os PDFs gerados no servidor (crachás, quadrante, certificados e relatório de inscrições) passam por uma fila única:
 **um de cada vez**.
 
 - **Por quê:** uma geração grande soma ~400 MB à API, que parada já ocupa

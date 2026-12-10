@@ -639,6 +639,14 @@ model EventOnUsersRolesRegistration {
   /// sem igreja; virou número porque o percentual é tudo o que importa e
   /// quem dá baixa escolhe o valor na hora.
   discountPercent    Float?
+  /// Quando a pessoa entrou neste grupo: é a base do relatório de inscrições
+  /// (picos, tempo até esgotar). As anteriores a 09/12/2026 herdaram a data
+  /// da inscrição no evento. A troca de grupo pelo admin mantém a data.
+  createdAt          DateTime          @default(now())
+  /// Veio da lista de espera: quando a pessoa entrou na espera. Nulo é
+  /// inscrição direta. No relatório, quem veio da espera é reposição de vaga
+  /// e não entra nos picos. Gravado desde 09/12/2026.
+  waitlistedAt       DateTime?
   role               RolesRegistration @relation(fields: [roleRegistrationId], references: [id], onDelete: Cascade)
   eventOnUsers       EventOnUsers      @relation("EventOnUsersRoles", fields: [userId, eventId], references: [userId, eventId], onDelete: Cascade)
   payment            Payment?
