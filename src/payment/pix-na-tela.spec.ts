@@ -358,6 +358,65 @@ describe('tela do QR — leitura e conferência', () => {
  * isso a cobrança precisa dizer por qual gateway o dinheiro entrou — o do
  * checkout que respondeu, não o que a igreja usa hoje.
  */
+/**
+ * O admin trocou a regra da inscrição depois de o link ser aberto: o checkout
+ * guardou R$ 70 (Criança) e a cobrança passou a dever R$ 140 (Adulto). O link
+ * antigo continua pagável no gateway, e o aviso acha a cobrança pela
+ * referência, com o checkout ativo ou não.
+ */
+describe('link aberto antes da troca de regra', () => {
+  it('o aviso de pago com o valor antigo deixa a cobrança em análise', async () => {
+    const updateMany = jest.fn();
+    const tx = {
+      paymentCheckout: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            provider: PaymentProvider.PAYPAL,
+            chargedAmountCents: 7000,
+            payment: { id: 'p-1', status: PaymentStatus.WAITING },
+          },
+        ]),
+        updateMany: jest.fn(),
+      },
+      payment: {
+        updateMany,
+        // a cobrança de hoje: a regra nova, de R$ 140
+        findMany: jest.fn().mockResolvedValue([
+          {
+            amount: 140,
+            differenceOfId: null,
+            productItems: [],
+            eventUserRole: { discountPercent: null, role: { price: 140 } },
+          },
+        ]),
+      },
+    };
+    const banco = { $transaction: (fn: any) => fn(tx) };
+    const service = new PaymentService(banco as any, {} as any);
+
+    await service.updatePaymentWebhook(
+      'ref-1',
+      PaymentStatus.PAID,
+      PaymentMethod.PIX,
+      {},
+      {
+        provider: PaymentProvider.PAYPAL,
+        configId: 'config-1',
+        churchId: 'ig-1',
+      },
+      7000,
+    );
+
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: PaymentStatus.IN_ANALYSIS }),
+      }),
+    );
+    // não quitou: o checkout não fecha como se o dinheiro tivesse entrado
+    expect(tx.paymentCheckout.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('baixa pelo gateway grava qual gateway foi', () => {
   it('o aviso do gateway carimba o gateway do checkout na cobrança', async () => {
     const updateMany = jest.fn();
@@ -372,7 +431,8 @@ describe('baixa pelo gateway grava qual gateway foi', () => {
         ]),
         updateMany: jest.fn(),
       },
-      payment: { updateMany },
+      // sem cobrança no banco, o devido de hoje não entra na conta
+      payment: { updateMany, findMany: jest.fn().mockResolvedValue([]) },
     };
     const banco = { $transaction: (fn: any) => fn(tx) };
     const service = new PaymentService(banco as any, {} as any);

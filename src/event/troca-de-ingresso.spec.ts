@@ -1,7 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
-import { EventStatus, PaymentStatus } from '@prisma/client';
+import { CheckoutStatus, EventStatus, PaymentStatus } from '@prisma/client';
 import { EventService } from './event.service';
 import {
+  alocacoesForaDosGrupos,
   diferencaEmCentavos,
   parearTroca,
   valorDoIngresso,
@@ -88,7 +89,15 @@ function montarTroca(
     amount: number;
     differences?: { status: PaymentStatus; amount: number }[];
   } | null,
-  opcoes: { precoNovo?: number; grupoNovo?: string; pedidas?: string[] } = {},
+  opcoes: {
+    precoNovo?: number;
+    grupoNovo?: string;
+    pedidas?: string[];
+    /** os grupos em que a pessoa fica depois da troca, pelo nome */
+    gruposDepois?: string[];
+    quartos?: { id: string; name: string; groupTags: string[] }[];
+    transportes?: { id: string; name: string; groupTags: string[] }[];
+  } = {},
 ) {
   const tx = {
     eventOnUsers: {
@@ -112,7 +121,18 @@ function montarTroca(
     eventOnUsersRolesRegistration: {
       deleteMany: jest.fn(),
       update: jest.fn(),
+      findMany: jest.fn().mockResolvedValue(
+        (opcoes.gruposDepois ?? ['Participantes']).map((name) => ({
+          role: { group: { name } },
+        })),
+      ),
     },
+    bedrooms: { findMany: jest.fn().mockResolvedValue(opcoes.quartos ?? []) },
+    transport: {
+      findMany: jest.fn().mockResolvedValue(opcoes.transportes ?? []),
+    },
+    bedroomsOnUsers: { deleteMany: jest.fn() },
+    transportOnUsers: { deleteMany: jest.fn() },
     rolesRegistration: {
       findMany: jest.fn().mockResolvedValue(
         (opcoes.pedidas ?? ['nova']).map((id) => ({
@@ -129,6 +149,7 @@ function montarTroca(
       create: jest.fn(),
       delete: jest.fn(),
     },
+    paymentCheckout: { updateMany: jest.fn() },
   };
   const prisma = { $transaction: jest.fn((fn) => fn(tx)) };
   const service = new EventService(prisma as any, {} as any, {} as any) as any;
@@ -189,6 +210,11 @@ describe('EventService — troca de grupo', () => {
     expect(tx.payment.update).toHaveBeenCalledWith({
       where: { id: 'pag' },
       data: { roleRegistrationId: 'nova', amount: 150 },
+    });
+    // o link com o valor antigo deixa de valer
+    expect(tx.paymentCheckout.updateMany).toHaveBeenCalledWith({
+      where: { paymentId: 'pag', status: CheckoutStatus.ACTIVE },
+      data: { status: CheckoutStatus.INACTIVE },
     });
     expect(tx.payment.create).not.toHaveBeenCalled();
   });
@@ -276,5 +302,78 @@ describe('EventService — preço novo', () => {
       data: { amount: 150 },
     });
     expect(ops).toEqual(['op']);
+  });
+});
+
+describe('troca de grupo — quarto e transporte restritos', () => {
+  const QUARTOS = [
+    {
+      id: 'q1',
+      name: 'Quarto dos Participantes',
+      groupTags: ['Participantes'],
+    },
+    { id: 'q2', name: 'Quarto aberto', groupTags: [] },
+    { id: 'q3', name: 'Quarto da Equipe', groupTags: ['Equipe', 'Servos'] },
+  ];
+
+  it('sai só do restrito que não aceita nenhum dos grupos dela', () => {
+    expect(alocacoesForaDosGrupos(QUARTOS, ['Equipe'])).toEqual([QUARTOS[0]]);
+  });
+
+  it('fica onde algum dos grupos dela ainda é aceito', () => {
+    expect(
+      alocacoesForaDosGrupos(QUARTOS, ['Participantes', 'Equipe']),
+    ).toEqual([]);
+  });
+
+  it('tag vazia não restringe', () => {
+    expect(
+      alocacoesForaDosGrupos([{ id: 'q', groupTags: [''] }], ['Equipe']),
+    ).toEqual([]);
+  });
+
+  it('a troca tira a pessoa do quarto e do transporte que não a aceitam mais', async () => {
+    const { service, tx } = montarTroca(
+      { status: PaymentStatus.WAITING, amount: 100 },
+      {
+        grupoNovo: 'B',
+        gruposDepois: ['Equipe'],
+        quartos: [QUARTOS[0], QUARTOS[1]],
+        transportes: [
+          {
+            id: 't1',
+            name: 'Ônibus dos Participantes',
+            groupTags: ['Participantes'],
+          },
+        ],
+      },
+    );
+
+    const resultado = await service.updateUserFromEvent('u', 'ev', ['nova']);
+
+    expect(tx.bedroomsOnUsers.deleteMany).toHaveBeenCalledWith({
+      where: { userId: 'u', bedroomsId: { in: ['q1'] } },
+    });
+    expect(tx.transportOnUsers.deleteMany).toHaveBeenCalledWith({
+      where: { userId: 'u', transportId: { in: ['t1'] } },
+    });
+    expect(resultado).toEqual(
+      expect.objectContaining({
+        saiuDosQuartos: ['Quarto dos Participantes'],
+        saiuDosTransportes: ['Ônibus dos Participantes'],
+      }),
+    );
+  });
+
+  it('troca de regra no mesmo grupo não mexe em quarto nem transporte', async () => {
+    const { service, tx } = montarTroca(
+      { status: PaymentStatus.WAITING, amount: 100 },
+      { quartos: [QUARTOS[0]] },
+    );
+
+    await service.updateUserFromEvent('u', 'ev', ['nova']);
+
+    expect(tx.bedroomsOnUsers.deleteMany).not.toHaveBeenCalled();
+    expect(tx.transportOnUsers.deleteMany).not.toHaveBeenCalled();
   });
 });

@@ -16,6 +16,7 @@ import {
 import { GatewayResourceNotFoundError } from 'src/gateways/core/gateway.errors';
 import { ehPixEstatico } from 'src/gateways/core/pix-estatico';
 import { conferirValorPago } from 'src/payment/amount-check';
+import { devidoHojeDoCheckout } from 'src/payment/payment.service';
 import { SEM_COBRANCA_ONLINE } from 'src/planos/modulos';
 
 /** O que a rodada fez, para quem a disparou pelo painel poder ler na tela */
@@ -199,6 +200,11 @@ export class CronService {
           chargeMaisRecente.paidAmountCents,
           cobranca.chargedAmountCents,
           cobranca.referenceId,
+          await devidoHojeDoCheckout(
+            this.prisma,
+            cobranca.referenceId,
+            cobranca.provider,
+          ),
         );
 
         if (pagamentoNoBanco.status === statusConferido) {
@@ -404,7 +410,9 @@ export class CronService {
   @Cron(CronExpression.EVERY_DAY_AT_4AM)
   purgarHistoricoDeAcesso() {
     return runAsJob('purgarHistoricoDeAcesso', async () => {
-      const limite = new Date(Date.now() - RETENCAO_DO_ACESSO_DIAS * 86_400_000);
+      const limite = new Date(
+        Date.now() - RETENCAO_DO_ACESSO_DIAS * 86_400_000,
+      );
       const emLotes = async (tabela: 'logs' | 'login_attempts') => {
         let total = 0;
         for (;;) {

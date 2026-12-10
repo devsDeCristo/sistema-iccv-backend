@@ -107,3 +107,20 @@ export function diferencaEmCentavos({
     Math.round(precoNovo * 100 * fator) - ingressoPago - jaPagoEmDiferencas
   );
 }
+
+/**
+ * Quartos e transportes de onde a pessoa tem que sair depois de trocar de
+ * grupo: os restritos (`groupTags`) que não aceitam nenhum dos grupos em que
+ * ela ficou. Sem tag é aberto a todos e fica. É a mesma regra da alocação
+ * (`assertUsersAllowed`, check-in): sem isto a troca deixava a pessoa num
+ * quarto que a montagem nem a deixaria entrar.
+ */
+export function alocacoesForaDosGrupos<T extends { groupTags: string[] }>(
+  alocacoes: T[],
+  gruposDaPessoa: string[],
+): T[] {
+  return alocacoes.filter((alocacao) => {
+    const tags = alocacao.groupTags.filter(Boolean);
+    return tags.length > 0 && !tags.some((tag) => gruposDaPessoa.includes(tag));
+  });
+}

@@ -255,6 +255,34 @@ export function centavosACobrar(
 }
 
 /**
+ * O que as cobranças de um checkout devem hoje, em centavos e sem a taxa: a
+ * outra metade de `conferirValorPago`. Lido na hora, e não do checkout, porque
+ * a cobrança muda depois de aberta — o admin troca a regra da inscrição
+ * (`updateUserFromEvent`), e o link antigo continua pagável no gateway.
+ * Nulo quando o checkout não tem cobrança no banco.
+ */
+export async function devidoHojeDoCheckout(
+  db: Pick<Prisma.TransactionClient, 'payment'>,
+  referenceId: string,
+  provider?: PaymentProvider,
+): Promise<number | null> {
+  const pagamentos = await db.payment.findMany({
+    where: {
+      checkouts: { some: { referenceId, ...(provider ? { provider } : {}) } },
+    },
+    select: {
+      amount: true,
+      differenceOfId: true,
+      productItems: { select: { unitPrice: true, quantity: true } },
+      eventUserRole: {
+        select: { discountPercent: true, role: { select: { price: true } } },
+      },
+    },
+  });
+  return pagamentos.length ? centavosACobrar(pagamentos) : null;
+}
+
+/**
  * A forma do pedido, entre as que o gateway oferece para escolher.
  *
  * A pedida pelo inscrito, se for uma delas. Com uma forma só não há pergunta,
@@ -691,6 +719,11 @@ export class PaymentService {
               chargeMaisRecente.paidAmountCents,
               checkout.chargedAmountCents,
               checkout.referenceId,
+              await devidoHojeDoCheckout(
+                this.prisma,
+                checkout.referenceId,
+                checkout.provider,
+              ),
             );
 
             if (statusConferido === PaymentStatus.WAITING) continue;
@@ -1405,12 +1438,18 @@ export class PaymentService {
             return; // idempotência
           }
 
-          // "Pago" só vale se o valor bate com o que foi cobrado
+          // "Pago" só vale se o valor bate com o que foi cobrado — e com o
+          // que a cobrança deve hoje, que pode ter subido depois do link
           const statusConferido = conferirValorPago(
             status,
             pagoEmCentavos,
             paymentCheckout[0].chargedAmountCents,
             referenceId,
+            await devidoHojeDoCheckout(
+              tx,
+              referenceId,
+              paymentCheckout[0].provider,
+            ),
           );
 
           // marcar como recebido

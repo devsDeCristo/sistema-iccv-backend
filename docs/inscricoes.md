@@ -158,7 +158,9 @@ feito, o desconto e o termo.
    primeiro, o resto na ordem). O pagamento antigo vai para a regra nova, no
    lugar do que a inscrição acabou de criar, e o desconto vai junto:
    - **em aberto:** passa a cobrar o ingresso novo (`valorDoIngresso`: preço
-     mais os produtos que foram junto);
+     mais os produtos que foram junto), e o checkout ativo dele, com o valor
+     antigo, vira `INACTIVE`: o próximo "Pagar" gera um link novo, e a tela do
+     Pix para de oferecer o código antigo;
    - **pago ou em análise:** fica como está. Se o ingresso novo custa mais,
      nasce uma **cobrança da diferença** (`Payment.differenceOfId` apontando
      para o pago; sem regra, como a compra avulsa), com o desconto já
@@ -170,6 +172,15 @@ feito, o desconto e o termo.
    `400 - O ingresso de <grupo> já foi pago. Troque por um ingresso de outro
    grupo em vez de só retirar.`
 
+5. Quarto e transporte restritos (`groupTags`) a grupos em que a pessoa não
+   está mais saem (`alocacoesForaDosGrupos`). Sem tag, ou com algum grupo dela
+   na tag, ficam. Equipe não tem restrição e fica. A resposta é
+   `{ inscricoes, saiuDosQuartos, saiuDosTransportes }`, com os nomes, para a
+   tela avisar.
+
+- A inscrição das regras novas usa `registerUserInEvent` com `semEmail`: o
+  e-mail saía antes do commit, e com o grupo cheio dizia "lista de espera"
+  numa troca que ia ser desfeita.
 - Se a nova inscrição cair na waitlist em algum grupo, desfaz tudo: `400 -
   Não há vagas disponíveis no evento para o grupo selecionado`.
 - Roda com `tx` própria, então não entra no retry automático — conflito de

@@ -52,6 +52,7 @@ import {
 import { comFonteEmbutida } from 'src/quadrante/quadrante-pdf';
 import {
   STATUS_JA_PAGOS,
+  alocacoesForaDosGrupos,
   diferencaEmCentavos,
   ehPago,
   parearTroca,
@@ -200,6 +201,14 @@ export class EventService {
       requesterId?: string;
       /** aceite do termo do evento, marcado na tela de inscrição */
       acceptedTerms?: boolean;
+      /**
+       * Sem o e-mail de confirmação. A troca de inscrição pelo admin
+       * (`updateUserFromEvent`) inscreve dentro da transação dela, que ainda
+       * pode ser desfeita: grupo novo cheio vira lista de espera aqui e
+       * recusa lá, e o e-mail "lista de espera" saía de algo que não
+       * aconteceu.
+       */
+      semEmail?: boolean;
     },
   ) {
     const MAX_RETRIES = 5;
@@ -273,6 +282,7 @@ export class EventService {
       ) {
         return result.results;
       }
+      if (options?.semEmail) return result.results;
       // fire-and-forget: falha de e-mail não deve derrubar o processo
       this.sendEmailConfirmation({
         user: result.user,
@@ -1225,7 +1235,9 @@ export class EventService {
           (id) => !atuais.some((a) => a.roleRegistrationId === id),
         );
 
-        if (!saem.length && !entram.length) return [];
+        if (!saem.length && !entram.length) {
+          return { inscricoes: [], saiuDosQuartos: [], saiuDosTransportes: [] };
+        }
 
         // Os pagamentos de quem sai se soltam antes da regra sair: a cascata
         // do banco apagaria junto a cobrança, inclusive a paga
@@ -1248,7 +1260,10 @@ export class EventService {
 
         // as regras de sempre: grupos diferentes, vaga, evento ligado
         const registration = entram.length
-          ? await this.registerUserInEvent(userId, eventId, entram, { tx })
+          ? await this.registerUserInEvent(userId, eventId, entram, {
+              tx,
+              semEmail: true,
+            })
           : [];
         if (registration.some((r: any) => r.type === 'WAITLIST')) {
           // se ainda ficou na waitlist, deve falar o tx
@@ -1292,8 +1307,15 @@ export class EventService {
           });
 
           if (!STATUS_JA_PAGOS.includes(pagamento.status)) {
-            // em aberto: o próximo "Pagar" já cobra o ingresso novo (o
-            // checkout aberto com o valor antigo não é reaproveitado)
+            // em aberto: o link aberto com o valor antigo é anulado, e o
+            // próximo "Pagar" gera outro com o ingresso novo
+            await tx.paymentCheckout.updateMany({
+              where: {
+                paymentId: pagamento.id,
+                status: CheckoutStatus.ACTIVE,
+              },
+              data: { status: CheckoutStatus.INACTIVE },
+            });
             await tx.payment.update({
               where: { id: pagamento.id },
               data: {
@@ -1358,7 +1380,49 @@ export class EventService {
           await tx.payment.delete({ where: { id: antiga.payment.id } });
         }
 
-        return registration;
+        // Mudou de grupo: sai do quarto e do transporte restritos que não
+        // aceitam nenhum dos grupos em que ficou (ver `alocacoesForaDosGrupos`)
+        const grupos = (
+          await tx.eventOnUsersRolesRegistration.findMany({
+            where: { userId, eventId },
+            select: { role: { select: { group: { select: { name: true } } } } },
+          })
+        ).map((r) => r.role.group.name);
+        const [quartos, transportes] = await Promise.all([
+          tx.bedrooms.findMany({
+            where: { eventId, users: { some: { userId } } },
+            select: { id: true, name: true, groupTags: true },
+          }),
+          tx.transport.findMany({
+            where: { eventId, users: { some: { userId } } },
+            select: { id: true, name: true, groupTags: true },
+          }),
+        ]);
+        const saiDosQuartos = alocacoesForaDosGrupos(quartos, grupos);
+        const saiDosTransportes = alocacoesForaDosGrupos(transportes, grupos);
+        if (saiDosQuartos.length) {
+          await tx.bedroomsOnUsers.deleteMany({
+            where: {
+              userId,
+              bedroomsId: { in: saiDosQuartos.map((q) => q.id) },
+            },
+          });
+        }
+        if (saiDosTransportes.length) {
+          await tx.transportOnUsers.deleteMany({
+            where: {
+              userId,
+              transportId: { in: saiDosTransportes.map((t) => t.id) },
+            },
+          });
+        }
+
+        // a tela avisa de onde a pessoa saiu
+        return {
+          inscricoes: registration,
+          saiuDosQuartos: saiDosQuartos.map((q) => q.name),
+          saiuDosTransportes: saiDosTransportes.map((t) => t.name),
+        };
       },
       { isolationLevel: 'Serializable' },
     );

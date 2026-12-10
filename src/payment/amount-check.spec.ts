@@ -48,6 +48,57 @@ describe('conferirValorPago', () => {
     );
   });
 
+  describe('com o devido de hoje (troca de regra depois do link aberto)', () => {
+    // O link foi aberto para Criança (R$ 70); o admin trocou para Adulto
+    // (R$ 140). A cobrança deve R$ 140, e o checkout guardou R$ 70.
+    const LINK_ANTIGO = 7000;
+    const DEVIDO = 14000;
+
+    it('manda para análise quem pagou o link antigo, mais barato', () => {
+      expect(
+        conferirValorPago(
+          PaymentStatus.PAID,
+          LINK_ANTIGO,
+          LINK_ANTIGO,
+          'ref',
+          DEVIDO,
+        ),
+      ).toBe(PaymentStatus.IN_ANALYSIS);
+    });
+
+    it('confirma o link em dia, que já cobra o devido mais a taxa', () => {
+      const comTaxa = DEVIDO + 420;
+      expect(
+        conferirValorPago(PaymentStatus.PAID, comTaxa, comTaxa, 'ref', DEVIDO),
+      ).toBe(PaymentStatus.PAID);
+    });
+
+    it('confirma quem pagou o link antigo, mais caro, depois de a regra baratear', () => {
+      // de Adulto para Criança: pagou R$ 140 e deve R$ 70 — sobra, não falta
+      expect(
+        conferirValorPago(
+          PaymentStatus.PAID,
+          DEVIDO,
+          DEVIDO,
+          'ref',
+          LINK_ANTIGO,
+        ),
+      ).toBe(PaymentStatus.PAID);
+    });
+
+    it('confere com o devido mesmo sem o valor do checkout', () => {
+      expect(
+        conferirValorPago(PaymentStatus.PAID, LINK_ANTIGO, null, 'ref', DEVIDO),
+      ).toBe(PaymentStatus.IN_ANALYSIS);
+    });
+
+    it('não mexe no que não voltou como pago', () => {
+      expect(
+        conferirValorPago(PaymentStatus.WAITING, 0, LINK_ANTIGO, 'ref', DEVIDO),
+      ).toBe(PaymentStatus.WAITING);
+    });
+  });
+
   describe('quando não há com o que comparar', () => {
     it('deixa passar o checkout anterior à coluna', () => {
       // O valor enviado não foi guardado e não dá para reconstruí-lo. Recusar

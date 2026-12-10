@@ -337,14 +337,21 @@ passa a valer.
 
 ## 6. Conferência de valor
 
-Retorno de casa que diz "pago" não é aceito pelo valor de face. `conferirValorPago`
-compara o que voltou pago com o que foi cobrado (`chargedAmountCents`, gravado na
-criação do checkout):
+Retorno de gateway que diz "pago" não é aceito pelo valor de face. `conferirValorPago`
+compara o que voltou pago com o exigido: o maior entre o que foi cobrado
+(`chargedAmountCents`, gravado na criação do checkout) e o devido de hoje dos
+pagamentos do checkout (`devidoHojeDoCheckout`, com `centavosACobrar`):
 
-- pago ≥ cobrado → `PAID`;
-- pago < cobrado → `IN_ANALYSIS` e um aviso no log, nunca `PAID`;
-- faltando qualquer um dos dois números → passa direto, porque não há o que
+- pago ≥ exigido → `PAID`;
+- pago < exigido → `IN_ANALYSIS` e um aviso no log, nunca `PAID`;
+- sem exigido ou sem o valor pago → passa direto, porque não há o que
   comparar.
+
+O devido de hoje cobre a troca de regra (`updateUserFromEvent`) depois de o
+link aberto: o checkout guardou o preço antigo, mais barato, e pagar esse link
+não quita o ingresso novo. Vale no webhook, no "Pagar" que reaproveita o
+checkout ativo e na conferência do cron (12/2026, testes em
+`amount-check.spec.ts` e `pix-na-tela.spec.ts`).
 
 A exceção é a InfinitePay: lá a conferência sem token é a única prova, então
 "pago" sem `paid_amount` já sai do adapter como `IN_ANALYSIS`
