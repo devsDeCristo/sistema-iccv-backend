@@ -1,6 +1,6 @@
 /**
  * Relatório de inscrições de um evento: quando as pessoas se inscreveram
- * (picos por dia e por hora) e quanto cada grupo levou para esgotar.
+ * (os picos) e quanto cada grupo levou para esgotar.
  *
  * Conta as inscrições que existem hoje: quem cancelou não deixa rastro. A vaga
  * de quem desistiu é ocupada pela lista de espera meses depois, e essa entrada
@@ -11,10 +11,9 @@
  *   não têm a marca).
  * Picos, ritmo, primeira e última inscrição contam só as diretas.
  *
- * Os dias e as horas são os de Brasília.
+ * Os dias e as horas são os de Brasília; as colunas dos gráficos mudam de
+ * tamanho com o período (`emBaldes`).
  */
-
-const FUSO = 'America/Sao_Paulo';
 
 export type GrupoDoRelatorio = {
   id: string;
@@ -32,88 +31,55 @@ export type InscricaoNoGrupo = EntradaNoGrupo & {
   waitlistedAt?: Date | null;
 };
 
-const partes = new Intl.DateTimeFormat('en-CA', {
-  timeZone: FUSO,
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  hourCycle: 'h23',
-});
+const MINUTO = 60 * 1000;
 
-/** "2026-12-09" e a hora (0–23), em Brasília */
-function diaEHora(data: Date) {
-  const p = Object.fromEntries(
-    partes.formatToParts(data).map(({ type, value }) => [type, value]),
-  );
-  return { dia: `${p.year}-${p.month}-${p.day}`, hora: Number(p.hour) };
-}
-
-/** o dia seguinte de "AAAA-MM-DD", sem depender de fuso */
-function diaSeguinte(dia: string) {
-  const d = new Date(`${dia}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString().slice(0, 10);
-}
+/** os tamanhos de coluna possíveis, em minutos: de 1 min a 1 semana */
+const PASSOS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080].map(
+  (min) => min * MINUTO,
+);
 
 /**
- * Picos de um conjunto de inscrições, já em ordem de entrada: por dia (sem
- * buraco entre o primeiro e o último), o dia de pico com as 24 horas dele, e
- * a hora mais movimentada do período todo.
+ * Segunda-feira, 05/01/1970, 0h em Brasília: as colunas começam em minuto,
+ * hora, dia e semana redondos de Brasília.
+ * ponytail: Brasília fixa em -03:00 (sem horário de verão desde 2019); se ele
+ * voltar, alinhar pelo Intl.
  */
-function serieNoTempo(ordenadas: { createdAt: Date }[]) {
-  const contagemPorDia = new Map<string, number>();
-  const contagemPorHora = new Map<string, number>();
-  for (const { createdAt } of ordenadas) {
-    const { dia, hora } = diaEHora(createdAt);
-    const chave = `${dia}|${hora}`;
-    contagemPorDia.set(dia, (contagemPorDia.get(dia) ?? 0) + 1);
-    contagemPorHora.set(chave, (contagemPorHora.get(chave) ?? 0) + 1);
+const ORIGEM = 4 * 1440 * MINUTO + 3 * 60 * MINUTO;
+
+const alinhar = (t: number, passo: number) =>
+  Math.floor((t - ORIGEM) / passo) * passo + ORIGEM;
+
+/**
+ * Conta as entradas de `inicio` a `fim` em colunas de tamanho variável: o
+ * menor passo que cobre o período em até `maximo` colunas. Um grupo que
+ * esgota em 1 h sai de 2 em 2 min; um aberto por um mês, de dia em dia.
+ */
+export function emBaldes(
+  entradas: Date[],
+  inicio: Date,
+  fim: Date,
+  maximo = 36,
+) {
+  const t0 = inicio.getTime();
+  const t1 = Math.max(fim.getTime(), t0);
+  const colunas = (passo: number) =>
+    (alinhar(t1, passo) - alinhar(t0, passo)) / passo + 1;
+  const passo =
+    PASSOS.find((p) => colunas(p) <= maximo) ?? PASSOS[PASSOS.length - 1];
+  const comeco = alinhar(t0, passo);
+  const pontos = Array.from({ length: colunas(passo) }, (_, i) => ({
+    inicio: new Date(comeco + i * passo),
+    total: 0,
+  }));
+  for (const data of entradas) {
+    const i = Math.floor((data.getTime() - comeco) / passo);
+    if (i >= 0 && i < pontos.length) pontos[i].total++;
   }
-
-  const porDia: { dia: string; total: number }[] = [];
-  if (ordenadas.length) {
-    const ultimo = diaEHora(ordenadas[ordenadas.length - 1].createdAt).dia;
-    for (
-      let dia = diaEHora(ordenadas[0].createdAt).dia;
-      dia <= ultimo;
-      dia = diaSeguinte(dia)
-    ) {
-      porDia.push({ dia, total: contagemPorDia.get(dia) ?? 0 });
-    }
-  }
-
-  const picoDoDia = porDia.reduce<{ dia: string; total: number } | null>(
-    (pico, d) => (!pico || d.total > pico.total ? d : pico),
-    null,
-  );
-
-  let picoDaHora: { dia: string; hora: number; total: number } | null = null;
-  for (const [chave, total] of contagemPorHora) {
-    if (!picoDaHora || total > picoDaHora.total) {
-      const [dia, hora] = chave.split('|');
-      picoDaHora = { dia, hora: Number(hora), total };
-    }
-  }
-
-  const porHoraNoPico = picoDoDia
-    ? Array.from({ length: 24 }, (_, hora) => ({
-        hora,
-        total: contagemPorHora.get(`${picoDoDia.dia}|${hora}`) ?? 0,
-      }))
-    : [];
-
-  return {
-    porDia,
-    picoDoDia,
-    picoDaHora,
-    porHoraNoPico,
-    // os horários, em ordem: a curva do ritmo no PDF
-    entradas: ordenadas.map((i) => i.createdAt),
-  };
+  const pico = pontos.reduce((a, b) => (b.total > a.total ? b : a));
+  return { passo, pontos, pico };
 }
 
-export type SerieNoTempo = ReturnType<typeof serieNoTempo>;
+export type Baldes = ReturnType<typeof emBaldes>;
 
 export function montarRelatorio(
   grupos: GrupoDoRelatorio[],
@@ -177,7 +143,8 @@ export function montarRelatorio(
         esgotouEm && abertura
           ? Math.max(0, esgotouEm.getTime() - abertura.getTime())
           : null,
-      serie: serieNoTempo(diretas),
+      // os horários das diretas, em ordem: a curva e as colunas do PDF
+      entradas: diretas.map((i) => i.createdAt),
       diretas,
     };
   });

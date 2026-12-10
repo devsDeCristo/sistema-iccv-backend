@@ -8,9 +8,11 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { escapeHtml, LINK_DA_FONTE, misturar } from '../quadrante/quadrante-pdf';
-import type { Relatorio, SerieNoTempo } from './relatorio-de-inscricoes';
+import { emBaldes, type Baldes, type Relatorio } from './relatorio-de-inscricoes';
 
 const FUSO = 'America/Sao_Paulo';
+const MINUTO = 60 * 1000;
+const DIA = 1440 * MINUTO;
 const FONTE = `'Nunito', 'Helvetica Neue', Helvetica, Arial, sans-serif`;
 
 /** as cores do sistema (`src/themes` do front) */
@@ -88,8 +90,38 @@ const quandoCurto = (data: Date) =>
     })
     .replace(',', '');
 
-/** "2026-12-09" -> "09/12" */
-const diaCurto = (dia: string) => dia.split('-').reverse().slice(0, 2).join('/');
+/** "09/12", em Brasília */
+const diaCurto = (data: Date) =>
+  data.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: FUSO });
+
+/** "19:30", em Brasília */
+const hora = (data: Date) =>
+  data.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: FUSO });
+
+/** "por minuto" · "a cada 2 minutos" · "por hora" · "por dia" */
+function nomeDoPasso(passo: number): string {
+  const min = passo / MINUTO;
+  const nomes: Record<number, string> = {
+    1: 'por minuto',
+    60: 'por hora',
+    1440: 'por dia',
+    10080: 'por semana',
+  };
+  if (nomes[min]) return nomes[min];
+  if (min < 60) return `a cada ${min} minutos`;
+  if (min < 1440) return `a cada ${min / 60} horas`;
+  return `a cada ${min / 1440} dias`;
+}
+
+/** uma coluna: "entre 19:32 e 19:34 de 09/12" · "em 09/12" · "na semana de 07/12" */
+function intervalo(inicio: Date, passo: number): string {
+  if (passo >= 7 * DIA) return `na semana de ${diaCurto(inicio)}`;
+  if (passo === DIA) return `em ${diaCurto(inicio)}`;
+  if (passo > DIA) {
+    return `entre ${diaCurto(inicio)} e ${diaCurto(new Date(inicio.getTime() + passo - DIA))}`;
+  }
+  return `entre ${hora(inicio)} e ${hora(new Date(inicio.getTime() + passo))} de ${diaCurto(inicio)}`;
+}
 
 /** 45 s · 12 min · 3 h 20 min · 2 d 4 h */
 export function duracao(ms: number): string {
@@ -107,11 +139,30 @@ const porcento = (fracao: number) => `${Math.round(fracao * 100)}%`;
 const plural = (n: number, um: string, varios: string) =>
   `${n} ${n === 1 ? um : varios}`;
 
-/** a hora mais movimentada do período todo: "05/02, das 13h às 14h (3)" */
-const horaMaisMovimentada = ({ picoDaHora }: SerieNoTempo) =>
-  picoDaHora
-    ? `${diaCurto(picoDaHora.dia)}, das ${picoDaHora.hora}h às ${picoDaHora.hora + 1}h (${picoDaHora.total})`
-    : '—';
+/** o pico na coluna mais fina que o relatório desenha */
+type Pico = { inicio: Date; total: number; passo: number };
+
+const descreverPico = (pico: Pico) =>
+  `${plural(pico.total, 'inscrição', 'inscrições')} ${intervalo(pico.inicio, pico.passo)}`;
+
+/**
+ * As colunas do período (início ao fim do grupo) e, quando cada coluna passa
+ * de 10 min, o zoom na coluna de pico: uma largada de minutos dentro de um
+ * período de semanas continua aparecendo.
+ */
+function escalaDoGrupo(entradas: Date[], marcos: Marcos) {
+  const geral = emBaldes(entradas, marcos.inicio, marcos.fim);
+  const zoom =
+    geral.passo > 10 * MINUTO
+      ? emBaldes(
+          entradas,
+          geral.pico.inicio,
+          new Date(geral.pico.inicio.getTime() + geral.passo - 1),
+        )
+      : null;
+  const fino = zoom ?? geral;
+  return { geral, zoom, pico: { ...fino.pico, passo: fino.passo } };
+}
 
 // ------------------------------------------------------------------- gráficos
 
@@ -120,10 +171,14 @@ const texto = (x: number, y: number, conteudo: string, atributos = '') =>
 
 /**
  * Colunas no tempo. O pico é a coluna violeta, com o número em cima. Rótulo
- * vazio não aparece; com todos preenchidos, o eixo mostra no máximo 14,
- * contando da direita, para o último ponto sempre aparecer.
+ * vazio não aparece; com todos preenchidos, o eixo mostra no máximo
+ * `maxRotulos`, contando da esquerda: a primeira coluna é a hora (ou o dia)
+ * redonda.
  */
-function colunas(pontos: { rotulo: string; total: number }[]): string {
+function colunas(
+  pontos: { rotulo: string; total: number }[],
+  maxRotulos = 14,
+): string {
   const L = 700;
   const A = 150;
   const topo = 16;
@@ -134,7 +189,7 @@ function colunas(pontos: { rotulo: string; total: number }[]): string {
   const largura = Math.min(vao * 0.72, 28);
   const maximo = Math.max(...pontos.map((p) => p.total), 1);
   const pico = pontos.findIndex((p) => p.total === maximo);
-  const passo = pontos.every((p) => p.rotulo) ? Math.ceil(n / 14) : 1;
+  const passo = pontos.every((p) => p.rotulo) ? Math.ceil(n / maxRotulos) : 1;
 
   const grade = [base, base - util / 2, topo]
     .map(
@@ -147,9 +202,17 @@ function colunas(pontos: { rotulo: string; total: number }[]): string {
     .map((p, i) => {
       const x = i * vao + (vao - largura) / 2;
       const meio = x + largura / 2;
+      // nas pontas, o rótulo encosta na borda em vez de sair do papel
+      const meiaLargura = p.rotulo.length * 2.6;
+      const [xr, ancora] =
+        meio < meiaLargura
+          ? [0, 'start']
+          : meio > L - meiaLargura
+            ? [L, 'end']
+            : [meio, 'middle'];
       const rotulo =
-        p.rotulo && (n - 1 - i) % passo === 0
-          ? texto(meio, A - 4, p.rotulo, 'text-anchor="middle"')
+        p.rotulo && i % passo === 0
+          ? texto(xr, A - 4, p.rotulo, `text-anchor="${ancora}"`)
           : '';
       if (p.total === 0) {
         return `<rect x="${x}" y="${base - 1}" width="${largura}" height="1" fill="#d6d6e0"/>${rotulo}`;
@@ -167,11 +230,11 @@ function colunas(pontos: { rotulo: string; total: number }[]): string {
 }
 
 /**
- * Ritmo das inscrições: o total acumulado do início ao fim, com a hora de
- * pico demarcada (faixa violeta) e as linhas de início e de fim. A faixa tem
- * largura mínima: num período de semanas, uma hora some no papel.
+ * Ritmo das inscrições: o total acumulado do início ao fim, com o pico
+ * demarcado (faixa violeta) e as linhas de início e de fim. A faixa tem
+ * largura mínima: num período de semanas, minutos somem no papel.
  */
-function ritmo(serie: SerieNoTempo, marcos: Marcos): string {
+function ritmo(entradas: Date[], marcos: Marcos, picoFino: Pico): string {
   const L = 700;
   const A = 200;
   const esquerda = 30;
@@ -182,18 +245,18 @@ function ritmo(serie: SerieNoTempo, marcos: Marcos): string {
   const altura = base - topo;
 
   const t0 = marcos.inicio.getTime();
-  const ultima = serie.entradas[serie.entradas.length - 1].getTime();
+  const ultima = entradas[entradas.length - 1].getTime();
   const t1 = Math.max(ultima, marcos.fim.getTime(), t0 + 60 * 60 * 1000);
   const x = (t: number) =>
     esquerda + ((Math.min(Math.max(t, t0), t1) - t0) / (t1 - t0)) * largura;
 
-  const total = serie.entradas.length;
+  const total = entradas.length;
   const maximo = Math.max(total, marcos.teto ?? 0, 1);
   const y = (v: number) => base - (v / maximo) * altura;
 
   // degraus: cada inscrição sobe um
   let caminho = `M${x(t0)},${base}`;
-  serie.entradas.forEach((data, i) => {
+  entradas.forEach((data, i) => {
     const xi = x(data.getTime());
     caminho += ` L${xi},${y(i)} L${xi},${y(i + 1)}`;
   });
@@ -219,24 +282,18 @@ function ritmo(serie: SerieNoTempo, marcos: Marcos): string {
       : plural(total, 'inscrição', 'inscrições'),
   )}</text>`;
 
-  // o pico: a hora mais movimentada, em Brasília (sem horário de verão)
-  let pico = '';
-  if (serie.picoDaHora) {
-    const { dia, hora, total: noPico } = serie.picoDaHora;
-    const inicioDoPico = new Date(
-      `${dia}T${String(hora).padStart(2, '0')}:00:00-03:00`,
-    ).getTime();
-    const x1 = x(inicioDoPico);
-    const x2 = Math.max(x(inicioDoPico + 60 * 60 * 1000), x1 + 6);
-    const meio = (x1 + x2) / 2;
-    // o rótulo fica dentro do papel, para a esquerda ou para a direita
-    const ancora =
-      meio < esquerda + 140 ? 'start' : meio > L - 140 ? 'end' : 'middle';
-    pico = `
+  // o pico, na coluna mais fina
+  const inicioDoPico = picoFino.inicio.getTime();
+  const x1 = x(inicioDoPico);
+  const x2 = Math.max(x(inicioDoPico + picoFino.passo), x1 + 6);
+  const meio = (x1 + x2) / 2;
+  // o rótulo fica dentro do papel, para a esquerda ou para a direita
+  const ancora =
+    meio < esquerda + 140 ? 'start' : meio > L - 140 ? 'end' : 'middle';
+  const pico = `
       <rect x="${x1}" y="${topo}" width="${x2 - x1}" height="${altura}" fill="${VIOLETA}" opacity=".16"/>
       <line x1="${meio}" x2="${meio}" y1="${topo - 4}" y2="${base}" stroke="${VIOLETA}" stroke-width="1"/>
-      <text x="${meio}" y="${topo - 8}" font-size="9.5" font-weight="700" fill="${VIOLETA}" text-anchor="${ancora}">Pico: ${plural(noPico, 'inscrição', 'inscrições')} entre ${hora}h e ${hora + 1}h de ${diaCurto(dia)}</text>`;
-  }
+      <text x="${meio}" y="${topo - 8}" font-size="9.5" font-weight="700" fill="${VIOLETA}" text-anchor="${ancora}">Pico: ${descreverPico(picoFino)}</text>`;
 
   // início e fim em duas linhas de rótulo, para nunca se sobreporem
   const marco = (t: number, rotulo: string, linha: number, ancora: string) => `
@@ -255,37 +312,53 @@ function ritmo(serie: SerieNoTempo, marcos: Marcos): string {
   </svg>`;
 }
 
-/** ritmo, por dia e por hora no dia de pico */
-function graficosDaSerie(serie: SerieNoTempo, marcos: Marcos | null): string {
-  if (!serie.picoDoDia || !marcos) {
+/**
+ * Rótulos do eixo: o dia, com colunas de um dia ou mais; a hora, se o período
+ * cabe num dia; senão dia e hora, que ocupam mais espaço e aparecem menos.
+ */
+function colunasDaEscala({ pontos, passo }: Baldes): string {
+  const ultimo = new Date(pontos[pontos.length - 1].inicio.getTime() + passo - 1);
+  const numDia = diaCurto(pontos[0].inicio) === diaCurto(ultimo);
+  const rotulo = (inicio: Date) =>
+    passo >= DIA ? diaCurto(inicio) : numDia ? hora(inicio) : quandoCurto(inicio);
+  return colunas(
+    pontos.map((p) => ({ rotulo: rotulo(p.inicio), total: p.total })),
+    passo < DIA && !numDia ? 8 : 12,
+  );
+}
+
+/** ritmo, as colunas do período e o zoom no pico */
+function graficosDoGrupo(
+  entradas: Date[],
+  marcos: Marcos | null,
+  escala: ReturnType<typeof escalaDoGrupo> | null,
+): string {
+  if (!marcos || !escala) {
     return `<p class="vazio">Nenhuma inscrição.</p>`;
   }
-  const { picoDoDia } = serie;
-  const horaDePico = serie.porHoraNoPico.reduce((pico, h) =>
-    h.total > pico.total ? h : pico,
-  );
+  const { geral, zoom, pico } = escala;
+  const picoGeral = { ...geral.pico, passo: geral.passo };
 
   return `
     <div class="bloco">
       <h3>Ritmo das inscrições</h3>
-      <p class="legenda">Total acumulado do início ao fim, com a hora de pico em destaque. Reposições da lista de espera ficam de fora.</p>
-      ${ritmo(serie, marcos)}
+      <p class="legenda">Total acumulado do início ao fim, com o pico em destaque. Reposições da lista de espera ficam de fora.</p>
+      ${ritmo(entradas, marcos, pico)}
     </div>
     <div class="bloco">
-      <h3>Inscrições por dia</h3>
-      <p class="legenda">Pico em ${diaCurto(picoDoDia.dia)}: ${plural(picoDoDia.total, 'inscrição', 'inscrições')}</p>
-      ${colunas(serie.porDia.map((d) => ({ rotulo: diaCurto(d.dia), total: d.total })))}
+      <h3>Inscrições ${nomeDoPasso(geral.passo)}</h3>
+      <p class="legenda">Pico: ${escapeHtml(descreverPico(picoGeral))}</p>
+      ${colunasDaEscala(geral)}
     </div>
-    <div class="bloco">
-      <h3>Inscrições por hora em ${diaCurto(picoDoDia.dia)} (dia de pico)</h3>
-      <p class="legenda">Hora de pico: das ${horaDePico.hora}h às ${horaDePico.hora + 1}h, ${plural(horaDePico.total, 'inscrição', 'inscrições')}</p>
-      ${colunas(
-        serie.porHoraNoPico.map((h) => ({
-          rotulo: h.hora % 3 === 0 ? `${h.hora}h` : '',
-          total: h.total,
-        })),
-      )}
-    </div>`;
+    ${
+      zoom
+        ? `<div class="bloco">
+      <h3>Zoom no pico: inscrições ${nomeDoPasso(zoom.passo)}</h3>
+      <p class="legenda">A coluna de pico acima, ${escapeHtml(intervalo(geral.pico.inicio, geral.passo))}, aberta. Pico: ${escapeHtml(descreverPico(pico))}</p>
+      ${colunasDaEscala(zoom)}
+    </div>`
+        : ''
+    }`;
 }
 
 /** pares rótulo/valor em duas colunas, como uma ficha */
@@ -325,6 +398,7 @@ export function htmlDoRelatorio(
             reposicoes: g.reposicoes,
           }
         : null;
+      const escala = marcos && escalaDoGrupo(g.entradas, marcos);
 
       return `
       <section class="grupo">
@@ -338,11 +412,11 @@ export function htmlDoRelatorio(
           ['Última inscrição', quando(g.ultimaInscricao)],
           ['Esgotou em', g.esgotouEm ? quando(g.esgotouEm) : g.capacity ? 'Não esgotou' : '—'],
           ['Tempo até esgotar', g.tempoAteEsgotarMs === null ? '—' : duracao(g.tempoAteEsgotarMs)],
-          ['Hora mais movimentada', horaMaisMovimentada(g.serie)],
+          ['Pico', escala ? descreverPico(escala.pico) : '—'],
           ['Reposições da espera', String(g.reposicoes)],
           ['Na lista de espera', String(g.espera)],
         ])}
-        ${graficosDaSerie(g.serie, marcos)}
+        ${graficosDoGrupo(g.entradas, marcos, escala)}
       </section>`;
     })
     .join('');

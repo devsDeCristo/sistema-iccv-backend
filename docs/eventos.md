@@ -261,16 +261,25 @@ O PDF (A4, cabeçalho e rodapé com número de página, nas cores do sistema:
   sai sem a logo, em vez de falhar.
 - **Uma seção por grupo, cada uma numa página:** ficha (inscritos e vagas,
   ocupação, abertura, encerramento, primeira e última inscrição, quando
-  esgotou, tempo até esgotar, hora mais movimentada, reposições da espera e
-  quantos ainda esperam) e três gráficos:
+  esgotou, tempo até esgotar, pico, reposições da espera e quantos ainda
+  esperam) e os gráficos:
   - **Ritmo das inscrições:** total acumulado de inscrições diretas do início
-    ao fim, com a linha de vagas, a hora de pico demarcada (faixa violeta, com
+    ao fim, com a linha de vagas, o pico demarcado (faixa violeta, com
     largura mínima para não sumir num período de semanas) e as linhas de
     início (abertura do grupo, ou a primeira inscrição se veio antes) e de fim
     ("Esgotou", ou a última inscrição). A ponta da curva diz quantas são
     diretas e quantas vieram da espera;
-  - **Inscrições por dia**, com o dia de pico em violeta;
-  - **Inscrições por hora no dia de pico**.
+  - **Inscrições a cada X**, com a coluna de pico em violeta. A escala muda
+    com o período do grupo (`emBaldes`): o menor passo entre 1, 2, 5, 10, 15
+    e 30 min, 1, 2, 3, 6 e 12 h, 1 e 2 dias e 1 semana que cubra do início ao
+    fim em até 36 colunas. Um grupo que esgota em 1 h sai de 2 em 2 min; um
+    aberto por um mês, de dia em dia. As colunas começam em minuto, hora, dia
+    ou semana (segunda-feira) redondos de Brasília;
+  - **Zoom no pico**, só quando a coluna passa de 10 min: a coluna de pico
+    aberta em colunas menores, para uma largada de minutos não sumir num
+    período de semanas.
+- **Pico** (ficha e ritmo): a coluna de pico mais fina desenhada, a do zoom
+  quando há zoom.
 - Uma nota no fim explica reposição, "esgotou em" e horários.
 
 Regras:
@@ -296,11 +305,12 @@ Regras:
   recebe gente com o grupo cheio.
 - **Tempo até esgotar:** de `opensAt` do grupo até `esgotouEm`; sem
   `opensAt`, da primeira inscrição do grupo.
-- **Dias e horas:** em Brasília (`America/Sao_Paulo`). O gráfico por dia não
-  pula dia sem inscrição; o por hora mostra as 24 horas do dia de pico.
+- **Dias e horas:** em Brasília (`America/Sao_Paulo`). As colunas não pulam
+  intervalo sem inscrição. O alinhamento das colunas usa o fuso fixo -03:00
+  (sem horário de verão desde 2019).
 
-Arquivos: `src/event/relatorio-de-inscricoes.ts` (`montarRelatorio`, as
-contas), `src/event/relatorio-de-inscricoes-pdf.ts` (HTML e gráficos SVG),
+Arquivos: `src/event/relatorio-de-inscricoes.ts` (`montarRelatorio` e
+`emBaldes`, as contas), `src/event/relatorio-de-inscricoes-pdf.ts` (HTML e gráficos SVG),
 `src/event/relatorio-de-inscricoes.spec.ts`, métodos `relatorioDeInscricoes`
 e `relatorioDeInscricoesPdf` em `src/event/event.service.ts`. A fonte vem de
 `src/quadrante/quadrante-pdf.ts`.

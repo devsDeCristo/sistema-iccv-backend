@@ -1,4 +1,4 @@
-import { montarRelatorio } from './relatorio-de-inscricoes';
+import { emBaldes, montarRelatorio } from './relatorio-de-inscricoes';
 
 // horários em Brasília (-03:00)
 const em = (iso: string) => new Date(`${iso}-03:00`);
@@ -44,22 +44,12 @@ describe('montarRelatorio', () => {
     expect(diaria.inscritos).toBe(2);
   });
 
-  it('dias em Brasília, sem buraco entre o primeiro e o último', () => {
-    const { serie } = relatorio.grupos[1];
-    expect(serie.porDia).toEqual([
-      { dia: '2026-12-11', total: 1 },
-      { dia: '2026-12-12', total: 0 },
-      { dia: '2026-12-13', total: 1 },
+  it('entradas são as diretas, em ordem', () => {
+    expect(relatorio.grupos[0].entradas).toEqual([
+      em('2026-12-09T19:30:10'),
+      em('2026-12-09T19:31:00'),
+      em('2026-12-09T19:45:00'),
     ]);
-  });
-
-  it('pico do dia e da hora, com as 24 horas do dia de pico', () => {
-    const { serie } = relatorio.grupos[0];
-    expect(serie.picoDoDia).toEqual({ dia: '2026-12-09', total: 3 });
-    expect(serie.picoDaHora).toEqual({ dia: '2026-12-09', hora: 19, total: 3 });
-    expect(serie.porHoraNoPico).toHaveLength(24);
-    expect(serie.porHoraNoPico[19].total).toBe(3);
-    expect(serie.entradas).toHaveLength(3);
   });
 
   it('reposição da lista de espera não move o esgotou nem os picos', () => {
@@ -84,7 +74,7 @@ describe('montarRelatorio', () => {
     expect(completo.inscritos).toBe(3);
     expect(completo.reposicoes).toBe(1);
     expect(completo.ultimaInscricao).toEqual(em('2026-12-09T19:31:00'));
-    expect(completo.serie.porDia).toEqual([{ dia: '2026-12-09', total: 2 }]);
+    expect(completo.entradas).toHaveLength(2);
   });
 
   it('sem a marca, quem entrou depois de esgotar conta como reposição', () => {
@@ -106,9 +96,46 @@ describe('montarRelatorio', () => {
 
   it('grupo sem inscrição devolve séries vazias', () => {
     const vazio = montarRelatorio(grupos, [], []);
-    expect(vazio.grupos[0].serie.porDia).toEqual([]);
-    expect(vazio.grupos[0].serie.picoDoDia).toBeNull();
-    expect(vazio.grupos[0].serie.porHoraNoPico).toEqual([]);
+    expect(vazio.grupos[0].entradas).toEqual([]);
     expect(vazio.grupos[0].esgotouEm).toBeNull();
+  });
+});
+
+describe('emBaldes', () => {
+  const MIN = 60 * 1000;
+
+  it('esgotou em 1 h: colunas de 2 min, em minuto redondo', () => {
+    const b = emBaldes(
+      [em('2026-12-09T19:30:10'), em('2026-12-09T19:33:00'), em('2026-12-09T19:33:59')],
+      em('2026-12-09T19:30:00'),
+      em('2026-12-09T20:30:00'),
+    );
+    expect(b.passo).toBe(2 * MIN);
+    expect(b.pontos).toHaveLength(31);
+    expect(b.pico).toEqual({ inicio: em('2026-12-09T19:32:00'), total: 2 });
+  });
+
+  it('um mês aberto: colunas de um dia, da meia-noite de Brasília', () => {
+    const b = emBaldes(
+      // 23h em Brasília já é outro dia em UTC
+      [em('2026-12-13T23:00:00')],
+      em('2026-12-01T10:00:00'),
+      em('2026-12-30T10:00:00'),
+    );
+    expect(b.passo).toBe(1440 * MIN);
+    expect(b.pontos[0].inicio).toEqual(em('2026-12-01T00:00:00'));
+    expect(b.pico.inicio).toEqual(em('2026-12-13T00:00:00'));
+  });
+
+  it('o zoom na coluna de pico abre um dia em horas', () => {
+    const inicio = em('2026-12-13T00:00:00');
+    const b = emBaldes(
+      [em('2026-12-13T19:10:00')],
+      inicio,
+      new Date(inicio.getTime() + 1440 * MIN - 1),
+    );
+    expect(b.passo).toBe(60 * MIN);
+    expect(b.pontos).toHaveLength(24);
+    expect(b.pico).toEqual({ inicio: em('2026-12-13T19:00:00'), total: 1 });
   });
 });
