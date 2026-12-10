@@ -104,6 +104,31 @@ Quem cuida de um evento sem ser admin da igreja. **Pode ser qualquer usuário do
 
 Arquivos: `src/event/event-visibility.ts`, `src/event/event-visibility.spec.ts`.
 
+### Página pública (`GET /public/events/:id`, sem login)
+
+A página do evento abre sem login no site, e só a inscrição pede login ou
+cadastro. Como a rota não tem autenticação, ela **não** usa o `findOne`, que
+devolve o evento inteiro. A consulta e a resposta dela são próprias, e tudo é lista fechada:
+
+- **Quem aparece:** só evento `ACTIVE`, de igreja `ACTIVE` com o módulo Eventos
+  no plano. Evento em teste ou desligado, igreja em implantação, fora do ar ou fora do
+  plano, id inexistente: todos respondem o mesmo `404`, para não revelar o que existe.
+  Id que não é UUID responde `400` (`ParseUUIDPipe`).
+- **`data`:** sai só `description`, `shortDescription`, `localName`, `address`,
+  `neighborhood`, `city`, `state`, `zipCode`, `linkMaps`, `hideVacancies`,
+  `logoUrl`/`coverUrl` (só http(s)) e `colors` (só hex `#rrggbb`). Chave nova
+  em `data` não vaza: precisa entrar em `CHAVES_DE_TEXTO`.
+- **Grupos:** só os ativos, campo a campo (`id`, `name`, `active`, `opensAt`,
+  `closesAt`, `capacity`, `roles[].registered`). O `link` do WhatsApp não sai.
+  Com `hideVacancies`, a capacidade sai nula e a contagem, vazia.
+- **Nunca sai:** equipe, igreja, preços, produtos, termos, módulos ou cobrança.
+- **Só leitura:** inscrever-se, pagar e comprar continuam nas rotas autenticadas.
+
+Sem limite de requisições: o projeto não tem throttler, e o id é UUID v4, que não
+dá para adivinhar. Se a página for muito divulgada, entra o `@nestjs/throttler`.
+
+Arquivos: `src/event/evento-publico.controller.ts`, `src/event/evento-publico.spec.ts`.
+
 ## Campos de `data` (JSON livre do evento)
 
 `Event.data` é um JSON sem coluna própria, para não exigir migração a cada
@@ -338,13 +363,14 @@ Arquivo: `src/event/event.service.ts` (método `remove`), rota
 | `POST` | `/events` | `ADMIN_ROLES` (admin, super admin, dev) | Cria evento; igreja vem do vínculo de quem cria (super admin escolhe via `churchId`). |
 | `GET` | `/events` | Qualquer autenticado | `?painel=true` traz a lista recortada pelas igrejas administradas por quem pediu; sem o parâmetro é o catálogo completo (todas as igrejas), igual para admin e inscrito. |
 | `GET` | `/events/insights` | `ADMIN_AREA_ROLES` (+ tesouraria) | Números agregados, recortados pelas igrejas de quem pediu. |
+| `GET` | `/public/events/:id` | **Sem login** | Página pública do evento; ver "Página pública". Fora do `EventTenantGuard`. |
 | `GET` | `/events/:id` | Qualquer autenticado | `?painel=true` restringe às igrejas administradas (fora disso, `404`); `?embedImages=true` inclui `logoBase64`/`coverBase64`, só para geração de PDF. |
 | `PUT` | `/events/:idEvent` | `ADMIN_ROLES` | Edita evento, grupos, produtos e imagens; só admin da igreja do evento (ou super admin, que também pode mover o evento de igreja). |
 | `POST` | `/events/:idEvent/clonar` | `ADMIN_ROLES` | Ver seção "Clonar evento". |
 | `GET` | `/events/:idEvent/relatorio-de-inscricoes` | `ADMIN_ROLES` (+ admin do evento) | PDF; ver seção "Relatório de inscrições". |
 | `DELETE` | `/events/:idEvent` | `Role.DEV` | Ver seção "Exclusão do evento". |
 
-Todas as rotas passam por `EventTenantGuard`, que resolve a igreja do
+Todas as rotas de `/events` passam por `EventTenantGuard`, que resolve a igreja do
 evento pela URL antes da checagem de perfil.
 
 ## Catálogo x painel (tenant)

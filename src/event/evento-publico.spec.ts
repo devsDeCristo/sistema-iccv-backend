@@ -1,0 +1,125 @@
+import { NotFoundException } from '@nestjs/common';
+import {
+  ChurchModule,
+  ChurchStatus,
+  EventStatus,
+  EventType,
+} from '@prisma/client';
+import {
+  EventoPublicoController,
+  paraOPublico,
+} from './evento-publico.controller';
+
+const ID = '7f1c2a3e-1111-4c2d-9e3f-000000000001';
+
+const eventoDoBanco = (data: Record<string, unknown>): any => ({
+  id: ID,
+  name: 'Retiro',
+  type: EventType.CURSILHO,
+  status: EventStatus.ACTIVE,
+  startDate: new Date('2027-01-10'),
+  endDate: new Date('2027-01-12'),
+  data,
+  groupRoles: [
+    {
+      id: 'g1',
+      name: 'Participante',
+      capacity: 50,
+      active: true,
+      opensAt: null,
+      closesAt: null,
+      roles: [{ id: 'r1', _count: { EventOnUsers: 12 } }],
+    },
+  ],
+});
+
+describe('paraOPublico', () => {
+  it('do data livre, só sai o que a página mostra', () => {
+    const publico = paraOPublico(
+      eventoDoBanco({
+        description: '<p>Sobre</p>',
+        city: 'Natal',
+        minorTermUrl: 'data:application/pdf;base64,AAAA',
+        registrationTerm: 'termo interno',
+        modules: { teams: true },
+        logoUrl: 'javascript:alert(1)',
+        coverUrl: 'https://firebasestorage.googleapis.com/capa.webp',
+        colors: { primary: '#112233', secondary: 'red;x', extra: '#000000' },
+        qualquerCoisa: 'segredo',
+      }),
+    );
+
+    expect(publico.data).toEqual({
+      hideVacancies: false,
+      description: '<p>Sobre</p>',
+      shortDescription: null,
+      localName: null,
+      address: null,
+      neighborhood: null,
+      city: 'Natal',
+      state: null,
+      zipCode: null,
+      linkMaps: null,
+      logoUrl: null,
+      coverUrl: 'https://firebasestorage.googleapis.com/capa.webp',
+      colors: { primary: '#112233', secondary: null, tertiary: null },
+    });
+  });
+
+  it('nunca devolve o link do grupo nem o que não está na lista', () => {
+    const doBanco = eventoDoBanco({});
+    // mesmo que a consulta mude e traga a mais, a saída não repassa
+    (doBanco.groupRoles[0] as any).link = 'https://chat.whatsapp.com/x';
+    (doBanco as any).churchId = 'igreja';
+
+    const publico = paraOPublico(doBanco);
+
+    expect(publico.groupRoles[0]).not.toHaveProperty('link');
+    expect(publico).not.toHaveProperty('churchId');
+    expect(publico.groupRoles[0].roles).toEqual([{ id: 'r1', registered: 12 }]);
+  });
+
+  it('com vagas ocultas, não sai contagem nem capacidade', () => {
+    const publico = paraOPublico(eventoDoBanco({ hideVacancies: true }));
+
+    expect(publico.groupRoles[0].capacity).toBeNull();
+    expect(publico.groupRoles[0].roles).toEqual([]);
+  });
+});
+
+describe('EventoPublicoController', () => {
+  const montar = (resposta: unknown) => {
+    const findFirst = jest.fn().mockResolvedValue(resposta);
+    const controller = new EventoPublicoController({
+      event: { findFirst },
+    } as any);
+    return { controller, findFirst };
+  };
+
+  it('só procura evento ativo de igreja ativa com Eventos no plano', async () => {
+    const { controller, findFirst } = montar(eventoDoBanco({}));
+
+    await controller.buscar(ID);
+
+    const { where, select } = findFirst.mock.calls[0][0];
+    expect(where).toEqual({
+      id: ID,
+      status: EventStatus.ACTIVE,
+      church: {
+        status: ChurchStatus.ACTIVE,
+        plan: { modules: { has: ChurchModule.EVENTS } },
+      },
+    });
+    // o grupo desligado e o link nem saem do banco
+    expect(select.groupRoles.where).toEqual({ active: true });
+    expect(select.groupRoles.select).not.toHaveProperty('link');
+  });
+
+  it('o que não pode ser visto responde 404, igual a inexistente', async () => {
+    const { controller } = montar(null);
+
+    await expect(controller.buscar(ID)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+});
