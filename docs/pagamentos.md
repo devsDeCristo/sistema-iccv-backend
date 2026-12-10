@@ -346,6 +346,12 @@ criação do checkout):
 - faltando qualquer um dos dois números → passa direto, porque não há o que
   comparar.
 
+A exceção é a InfinitePay: lá a conferência sem token é a única prova, então
+"pago" sem `paid_amount` já sai do adapter como `IN_ANALYSIS`
+(`InfinitePayGateway.paraCharge`), sem chegar ao "passa direto". Hoje a API
+sempre manda o valor; a trava existe para o dia em que não mandar (12/2026,
+teste em `webhook-verification.spec.ts`).
+
 Isso nasceu de um buraco real: a InfinitePay não assinava a notificação e o
 valor não era conferido, então quem descobrisse a URL quitava a própria
 inscrição com um `curl`. Comprovado depois da correção: R$ 0,01 numa cobrança de

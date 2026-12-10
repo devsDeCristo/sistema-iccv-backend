@@ -6,6 +6,7 @@ import { UserModule } from 'src/user/user.module';
 import { JwtStrategy } from './jwt.strategy/jwt.strategy';
 import { GoogleService } from './google.service';
 import { PresencaGateway } from './presenca.gateway';
+import { segredoDoJwt } from './segredo-do-jwt';
 import { MailModule } from 'src/mail/mail.module';
 
 @Module({
@@ -13,9 +14,11 @@ import { MailModule } from 'src/mail/mail.module';
     UserModule,
     MailModule,
     PassportModule,
-    JwtModule.register({
-      secret: process.env.JWT_SECRET || 'default_secret',
-      signOptions: { expiresIn: '24h' },
+    JwtModule.registerAsync({
+      useFactory: () => ({
+        secret: segredoDoJwt(),
+        signOptions: { expiresIn: '24h' },
+      }),
     }),
   ],
   providers: [AuthService, GoogleService, JwtStrategy, PresencaGateway],

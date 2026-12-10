@@ -211,8 +211,9 @@ Arquivo: `src/event/event-quadrante.ts`.
 - **Cache de imagem embutida (PDF):** `findOne` aceita `?embedImages=true`,
   usado só pela geração de crachá/PDF (custa ~1,5s por imagem em cache frio,
   porque o `?alt=media` do Firebase Storage tem TTFB alto mesmo para
-  arquivos pequenos). `getLogoImgFromUrl` baixa a imagem, valida
-  host/tipo/tamanho e guarda o resultado num cache em memória (`imageCache`,
+  arquivos pequenos). `getLogoImgFromUrl` baixa a imagem pela mesma
+  allowlist do PDF (`buscarImagem`, em `src/common/imagem-externa.ts`, que
+  confere cada redirect antes de segui-lo), valida tipo/tamanho e guarda o resultado num cache em memória (`imageCache`,
   até 50 entradas, TTL de 24h; erro de download cacheia por só 30s). A chave
   muda a cada edição do evento (`updateAt`), invalidando o cache sozinha ao
   trocar logo/capa. `buildEmbeddedImages` baixa logo e capa em paralelo e

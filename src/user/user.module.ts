@@ -3,6 +3,7 @@ import { UserService } from './user.service';
 import { UserController } from './user.controller';
 import { JwtModule } from '@nestjs/jwt';
 import { JwtStrategy } from 'src/auth/jwt.strategy/jwt.strategy';
+import { segredoDoJwt } from 'src/auth/segredo-do-jwt';
 import { EventModule } from 'src/event/event.module';
 import { MailModule } from 'src/mail/mail.module';
 
@@ -13,9 +14,11 @@ import { MailModule } from 'src/mail/mail.module';
     MailModule,
     UserModule,
     //PassportModule,
-    JwtModule.register({
-      secret: process.env.JWT_SECRET || 'default_secret',
-      signOptions: { expiresIn: '24h' },
+    JwtModule.registerAsync({
+      useFactory: () => ({
+        secret: segredoDoJwt(),
+        signOptions: { expiresIn: '24h' },
+      }),
     }),
   ],
   controllers: [UserController],

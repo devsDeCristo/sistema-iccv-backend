@@ -61,6 +61,9 @@ Regra em `QuadranteService.assertPodeVer`:
 
 Reaproveita a mesma infraestrutura do crachá:
 
+- **Só hosts do storage:** as fotos de perfil, que qualquer pessoa grava no
+  próprio cadastro, passam pela allowlist de `src/common/imagem-externa.ts` antes
+  do download — ver "Só hosts do storage" em `crachas-e-pdf.md`.
 - **Imagens reduzidas e embutidas (`src/pdf/imagens.ts`):** fotos de perfil, capa e logo passam pelo mesmo pipeline de download com concorrência limitada (32 simultâneos), timeout de 10s por imagem e cache em memória por URL. Um evento real com 145 fotos somando 64 MB de originais vira ~850 KB de imagens já reduzidas ao tamanho de impressão — sem isso o Chrome estourava o timeout de 30s tentando baixar tudo, ou parte dos downloads simultâneos falhava.
 - **Aquecimento (`aquecerImagens`):** disparado assim que a tela `GET` do quadrante é aberta, sem esperar a resposta — quando a pessoa clica em "Baixar PDF" as fotos já estão em cache ou a caminho.
 - **Chrome compartilhado (`src/pdf/navegador.ts`) e fonte embutida (`src/pdf/fonte.ts`):** mesmo mecanismo do crachá — ver `docs/crachas-e-pdf.md`.

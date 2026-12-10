@@ -11,7 +11,12 @@ e `docs/perfil.md` (troca de senha).
 - **Resposta:** `access_token` (JWT) e o usuário sem o hash da senha.
 - **Erros:** `404` documento não cadastrado, `401` senha errada.
 - **Pelo Google:** ver "Login com Google" abaixo.
-- **Token:** válido por 24h (`JwtModule`, `JWT_SECRET`). O payload traz `sub`
+- **Token:** válido por 24h (`JwtModule`, `JWT_SECRET` lido por
+  `segredoDoJwt` em `src/auth/segredo-do-jwt.ts`). Sem a variável a API não
+  sobe — até 12/2026 os módulos caíam em `'default_secret'`, que está no
+  repositório. Segredo com menos de 32 caracteres sobe com aviso no log: um
+  HS256 curto se quebra offline a partir de qualquer token emitido (gere com
+  `openssl rand -hex 32`). Trocar o segredo derruba todas as sessões. O payload traz `sub`
   (id), `username` (nome), `role` e `sid` (a sessão, ver abaixo), mas `role` é
   só uma pista: nenhuma autorização é decidida a partir dele — todo guard relê
   o banco.

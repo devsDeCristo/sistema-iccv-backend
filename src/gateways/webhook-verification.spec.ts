@@ -436,4 +436,25 @@ describe('InfinitePay — sem assinatura', () => {
   it('não bloqueia na assinatura, porque a conferência é na API', () => {
     expect(gateway.verifyWebhook()).toBe(true);
   });
+
+  // A conferência sem token é a única prova: "pago" sem o valor não pode
+  // quitar — senão um link de 1 centavo com o nosso order_nsu bastaria
+  const conferindo = (resposta: object) =>
+    new InfinitePayGateway({
+      paymentCheck: jest.fn().mockResolvedValue({ success: true, ...resposta }),
+    } as any).listCharges(
+      'ref-1',
+      contexto(PaymentProvider.INFINITEPAY, { handle: 'igreja' }),
+    );
+
+  it('pago sem o valor informado vai para análise, não quita', async () => {
+    const [charge] = await conferindo({ paid: true });
+    expect(charge.status).toBe(PaymentStatus.IN_ANALYSIS);
+  });
+
+  it('pago com o valor segue para a conferência de valor', async () => {
+    const [charge] = await conferindo({ paid: true, paid_amount: 30000 });
+    expect(charge.status).toBe(PaymentStatus.PAID);
+    expect(charge.paidAmountCents).toBe(30000);
+  });
 });

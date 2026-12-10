@@ -1,4 +1,5 @@
 import * as sharp from 'sharp';
+import { buscarImagem } from 'src/common/imagem-externa';
 
 /**
  * Imagens dos PDFs (quadrante e crachá), prontas para o Puppeteer.
@@ -129,8 +130,10 @@ async function baixar(
   const timer = setTimeout(() => controle.abort(), TIMEOUT_MS);
 
   try {
-    const resposta = await fetch(url, { signal: controle.signal });
-    if (!resposta.ok) return null;
+    // só os hosts do storage: a URL é texto gravado por quem edita o evento ou
+    // o próprio perfil (ver `buscarImagem`)
+    const resposta = await buscarImagem(url, controle.signal);
+    if (!resposta?.ok) return null;
 
     // `rotate()` sem argumento, em `reduzir`, aplica a orientação do EXIF:
     // foto de celular deitada no arquivo sai em pé

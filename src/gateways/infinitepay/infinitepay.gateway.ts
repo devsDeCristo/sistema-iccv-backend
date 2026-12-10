@@ -229,14 +229,24 @@ export class InfinitePayGateway implements PaymentGateway {
    * daqui é entregar o número.
    */
   private paraCharge(conferencia: InfinitePayConferencia): GatewayCharge {
+    const valor =
+      typeof conferencia.paid_amount === 'number'
+        ? conferencia.paid_amount
+        : null;
+    // Sem o valor, não há o que conferir — e `conferirValorPago` deixa passar
+    // o PAID sem número, porque nas outras casas o status vem de chamada
+    // autenticada. Aqui é a única trava: na dúvida, vai para análise.
+    const status = !conferencia.paid
+      ? PaymentStatus.WAITING
+      : valor === null
+      ? PaymentStatus.IN_ANALYSIS
+      : PaymentStatus.PAID;
+
     return {
-      status: conferencia.paid ? PaymentStatus.PAID : PaymentStatus.WAITING,
+      status,
       method: mapearMetodo(conferencia.capture_method),
       createdAt: new Date(),
-      paidAmountCents:
-        typeof conferencia.paid_amount === 'number'
-          ? conferencia.paid_amount
-          : null,
+      paidAmountCents: valor,
       // o código da transação e o comprovante só existem no aviso, e não na
       // conferência — `parseWebhook` completa os dois por cima destes
       payload: {

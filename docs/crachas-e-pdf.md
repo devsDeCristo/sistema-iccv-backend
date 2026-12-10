@@ -45,6 +45,15 @@ O módulo carrega comentários de motivo no próprio código — resumo do que e
 - **Chrome compartilhado, com fechamento por ociosidade (`src/pdf/navegador.ts`):** um único navegador é aberto na primeira geração e reaproveitado nas seguintes — abrir o Chrome custava ~250ms por PDF. Cada geração abre e fecha só a própria página (`novaPagina`). Sem página aberta por 60 segundos (`OCIOSO_MS`), o Chrome inteiro é fechado, para não segurar memória num servidor que passa horas sem gerar PDF. O processo mata o Chrome no `exit` do Node, de forma síncrona (o único tipo de tarefa que o `exit` ainda executa).
 - **Fonte embutida (`src/pdf/fonte.ts`):** a folha de estilo do Google Fonts (Arimo para o nome, Oswald para o título da seção) é baixada e embutida como `data:` uma vez por processo, em vez de o Chrome buscá-la a cada impressão (~500ms por vez). Falha ao baixar não impede a geração: o `<link>` original fica no HTML e o Chrome tenta sozinho, ou cai na fonte de reserva do CSS.
 - **Artes fixas e imagens do evento em paralelo:** logo da igreja e papel rasgado (arquivos fixos em `src/cracha/assets`) são lidos e reduzidos uma vez por processo (`carregarArtesFixas`). Capa e logo do evento são baixadas do Firebase e reduzidas (`src/pdf/imagens.ts`, formatos `crachaFundo`/`crachaLogo`) com cache em memória por URL, concorrência de até 32 downloads simultâneos e timeout de 10s por imagem — foto que não chega a tempo fica de fora, sem travar o PDF inteiro.
+- **Só hosts do storage (anti-SSRF, `src/common/imagem-externa.ts`):** logo,
+  capa e fotos de perfil são URLs gravadas por quem edita o evento ou o próprio
+  perfil. `buscarImagem` só requisita `https` em `firebasestorage.googleapis.com`,
+  `storage.googleapis.com` e `lh3.googleusercontent.com` (troca via
+  `IMAGE_FETCH_ALLOWED_HOSTS`), e confere cada redirect **antes** de segui-lo.
+  Até 12/2026 o download do PDF buscava qualquer URL: uma "foto" apontando para
+  `http://169.254.169.254/...` fazia a API requisitar a rede interna ao gerar o
+  quadrante — e a foto de perfil qualquer usuário grava. URL recusada sai como
+  imagem ausente. Teste em `src/common/imagem-externa.spec.ts`.
 - **Aquecimento (`aquecerImagensDoCracha`):** disparado quando o admin abre o painel do evento (de onde se baixa o crachá), começa a baixar capa, logo, artes fixas e fonte sem esperar clique em "Baixar Crachá" — o clique real geralmente já encontra tudo em cache.
 
 ## Fila de geração (`src/pdf/fila.ts`)

@@ -10,6 +10,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import * as sharp from 'sharp';
+import { buscarImagem, podeBaixarImagem } from 'src/common/imagem-externa';
 
 import {
   CheckoutStatus,
@@ -146,13 +147,6 @@ function escapeHtml(value: unknown): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
-
-/** Hosts autorizados para download de imagens do evento (anti-SSRF) */
-const DEFAULT_IMAGE_HOSTS = [
-  'firebasestorage.googleapis.com',
-  'storage.googleapis.com',
-  'lh3.googleusercontent.com',
-];
 
 const IMAGE_FETCH_TIMEOUT_MS = 8000;
 const IMAGE_FETCH_MAX_BYTES = 8 * 1024 * 1024;
@@ -1490,16 +1484,6 @@ export class EventService {
       };
     });
   }
-  /** Hosts liberados para download de imagem (override via IMAGE_FETCH_ALLOWED_HOSTS) */
-  private get allowedImageHosts(): string[] {
-    const fromEnv = (process.env.IMAGE_FETCH_ALLOWED_HOSTS ?? '')
-      .split(',')
-      .map((host) => host.trim().toLowerCase())
-      .filter(Boolean);
-
-    return fromEnv.length ? fromEnv : DEFAULT_IMAGE_HOSTS;
-  }
-
   /**
    * Só devolve a URL se for http(s) — impede que valores gravados em `event.data`
    * (ex.: `javascript:...`) virem atributo de link/imagem no e-mail.
@@ -1515,27 +1499,6 @@ export class EventService {
         : '';
     } catch {
       return '';
-    }
-  }
-
-  /**
-   * Valida a URL antes do fetch: apenas https e hosts conhecidos do storage.
-   * `event.data` é JSON livre gravado via API, então um valor arbitrário aqui
-   * transformaria o servidor em proxy para a rede interna (SSRF).
-   */
-  private isFetchableImageUrl(url: string): boolean {
-    try {
-      const parsed = new URL(url);
-
-      if (parsed.protocol !== 'https:') return false;
-
-      const hostname = parsed.hostname.toLowerCase();
-
-      return this.allowedImageHosts.some(
-        (allowed) => hostname === allowed || hostname.endsWith(`.${allowed}`),
-      );
-    } catch {
-      return false;
     }
   }
 
@@ -1597,7 +1560,7 @@ export class EventService {
     const cached = this.getCachedImage(cacheKey);
     if (cached !== undefined) return cached;
 
-    if (!this.isFetchableImageUrl(logoUrl)) {
+    if (!podeBaixarImagem(logoUrl)) {
       this.logger.warn(`URL de imagem bloqueada: ${logoUrl}`);
       this.setCachedImage(cacheKey, null);
       return null;
@@ -1610,16 +1573,10 @@ export class EventService {
     );
 
     try {
-      const response = await fetch(logoUrl, { signal: controller.signal });
+      // confere cada redirect antes de segui-lo (ver `buscarImagem`)
+      const response = await buscarImagem(logoUrl, controller.signal);
 
-      if (!response.ok) {
-        this.setCachedImage(cacheKey, null);
-        return null;
-      }
-
-      // um redirect não pode levar o download para fora dos hosts autorizados
-      if (response.url && !this.isFetchableImageUrl(response.url)) {
-        this.logger.warn(`Redirect de imagem bloqueado: ${response.url}`);
+      if (!response?.ok) {
         this.setCachedImage(cacheKey, null);
         return null;
       }
