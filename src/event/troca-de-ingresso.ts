@@ -14,6 +14,25 @@ export const STATUS_JA_PAGOS: PaymentStatus[] = [
 export const ehPago = (status: PaymentStatus) =>
   status === PaymentStatus.PAID || status === PaymentStatus.IN_ANALYSIS;
 
+/**
+ * Pago só porque não havia o que cobrar: ingresso gratuito ou desconto de
+ * 100%, sem produto junto. `amount` é o devido de quando foi pago (o desconto
+ * e o preço de depois não mexem no pago), então zero é ninguém ter pago nada,
+ * e na troca ele é substituído como o em aberto. Com diferença de troca já
+ * paga, o dinheiro existe: segue a regra do pago.
+ */
+export function pagoSemCobranca(pagamento: {
+  status: PaymentStatus;
+  amount: number;
+  differences: { status: PaymentStatus }[];
+}): boolean {
+  return (
+    pagamento.status === PaymentStatus.PAID &&
+    Math.round(pagamento.amount * 100) === 0 &&
+    !pagamento.differences.some((d) => ehPago(d.status))
+  );
+}
+
 const centavosDosProdutos = (
   itens: { unitPrice: number; quantity: number }[],
 ) =>

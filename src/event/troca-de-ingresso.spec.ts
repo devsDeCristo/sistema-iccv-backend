@@ -1,11 +1,18 @@
 import { BadRequestException } from '@nestjs/common';
-import { CheckoutStatus, EventStatus, PaymentStatus } from '@prisma/client';
+import {
+  CheckoutStatus,
+  EventStatus,
+  PaymentMethod,
+  PaymentReceived,
+  PaymentStatus,
+} from '@prisma/client';
 import { EventService } from './event.service';
 import {
   alocacoesForaDosGrupos,
   diferencaEmCentavos,
   parearTroca,
   valorDoIngresso,
+  pagoSemCobranca,
 } from './troca-de-ingresso';
 
 describe('troca de ingresso — contas', () => {
@@ -87,9 +94,12 @@ function montarTroca(
   pagamento: {
     status: PaymentStatus;
     amount: number;
+    receivedFrom?: PaymentReceived;
     differences?: { status: PaymentStatus; amount: number }[];
   } | null,
   opcoes: {
+    /** preço da regra que sai */
+    precoAntigo?: number;
     precoNovo?: number;
     grupoNovo?: string;
     pedidas?: string[];
@@ -106,9 +116,16 @@ function montarTroca(
           {
             roleRegistrationId: 'velha',
             discountPercent: null,
-            role: { groupId: 'A', group: { name: 'Participantes' } },
+            createdAt: new Date('2026-01-05'),
+            waitlistedAt: null,
+            role: {
+              groupId: 'A',
+              price: opcoes.precoAntigo ?? 100,
+              group: { name: 'Participantes' },
+            },
             payment: pagamento && {
               id: 'pag',
+              receivedFrom: PaymentReceived.PENDING,
               productItems: [],
               differences: [],
               ...pagamento,
@@ -217,6 +234,112 @@ describe('EventService — troca de grupo', () => {
       data: { status: CheckoutStatus.INACTIVE },
     });
     expect(tx.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('gratuito trocado por regra paga: substitui, sem cobrança de diferença', async () => {
+    const { service, tx } = montarTroca(
+      { status: PaymentStatus.PAID, amount: 0 },
+      { precoAntigo: 0 },
+    );
+    await service.updateUserFromEvent('u', 'ev', ['nova']);
+    expect(tx.payment.update).toHaveBeenCalledWith({
+      where: { id: 'pag' },
+      data: {
+        roleRegistrationId: 'nova',
+        amount: 150,
+        status: PaymentStatus.WAITING,
+        method: PaymentMethod.OTHER,
+      },
+    });
+    expect(tx.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('gratuito trocado por outro gratuito: continua pago', async () => {
+    const { service, tx } = montarTroca(
+      { status: PaymentStatus.PAID, amount: 0 },
+      { precoAntigo: 0, precoNovo: 0 },
+    );
+    await service.updateUserFromEvent('u', 'ev', ['nova']);
+    expect(tx.payment.update).toHaveBeenCalledWith({
+      where: { id: 'pag' },
+      data: { roleRegistrationId: 'nova', amount: 0 },
+    });
+  });
+
+  it('pago pelo gateway numa regra que hoje é gratuita: cobra a diferença', async () => {
+    const { service, tx } = montarTroca(
+      {
+        status: PaymentStatus.PAID,
+        amount: 100,
+        receivedFrom: PaymentReceived.SYSTEM,
+      },
+      { precoAntigo: 0 },
+    );
+    await service.updateUserFromEvent('u', 'ev', ['nova']);
+    expect(tx.payment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 50, differenceOfId: 'pag' }),
+    });
+  });
+
+  it('troca mantém a data de entrada no grupo e o desconto', async () => {
+    const { service, tx } = montarTroca({
+      status: PaymentStatus.WAITING,
+      amount: 100,
+    });
+    await service.updateUserFromEvent('u', 'ev', ['nova']);
+    expect(tx.eventOnUsersRolesRegistration.update).toHaveBeenCalledWith({
+      where: {
+        userId_eventId_roleRegistrationId: {
+          userId: 'u',
+          eventId: 'ev',
+          roleRegistrationId: 'nova',
+        },
+      },
+      data: {
+        createdAt: new Date('2026-01-05'),
+        waitlistedAt: null,
+        discountPercent: null,
+      },
+    });
+  });
+
+  it('em aberto trocado por regra gratuita: fica pago, como nasce o gratuito', async () => {
+    const { service, tx } = montarTroca(
+      { status: PaymentStatus.WAITING, amount: 100 },
+      { precoNovo: 0 },
+    );
+    await service.updateUserFromEvent('u', 'ev', ['nova']);
+    expect(tx.payment.update).toHaveBeenCalledWith({
+      where: { id: 'pag' },
+      data: {
+        roleRegistrationId: 'nova',
+        amount: 0,
+        status: PaymentStatus.PAID,
+        method: PaymentMethod.CASH,
+      },
+    });
+  });
+
+  it('tirar um ingresso gratuito sem outro no lugar é permitido', async () => {
+    const { service, tx } = montarTroca(
+      { status: PaymentStatus.PAID, amount: 0 },
+      { pedidas: [] },
+    );
+    service.registerUserInEvent = jest.fn().mockResolvedValue([]);
+    tx.eventOnUsers.findUnique.mockResolvedValue({
+      rolesRegistration: [
+        ...(await tx.eventOnUsers.findUnique()).rolesRegistration,
+        {
+          roleRegistrationId: 'fica',
+          discountPercent: null,
+          role: { groupId: 'B', group: { name: 'Equipe' } },
+          payment: null,
+        },
+      ],
+    });
+
+    await service.updateUserFromEvent('u', 'ev', ['fica']);
+    expect(tx.payment.delete).toHaveBeenCalledWith({ where: { id: 'pag' } });
   });
 
   it('tirar um ingresso pago sem outro no lugar é recusado', async () => {
@@ -375,5 +498,30 @@ describe('troca de grupo — quarto e transporte restritos', () => {
 
     expect(tx.bedroomsOnUsers.deleteMany).not.toHaveBeenCalled();
     expect(tx.transportOnUsers.deleteMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('pagoSemCobranca', () => {
+  const pago = (
+    amount: number,
+    differences: { status: PaymentStatus }[] = [],
+  ) => ({
+    status: PaymentStatus.PAID,
+    amount,
+    differences,
+  });
+
+  it('pago de R$ 0 (gratuito, 100% de desconto) é sem cobrança', () => {
+    expect(pagoSemCobranca(pago(0))).toBe(true);
+  });
+
+  it('com dinheiro: valor pago, diferença paga ou ainda em aberto', () => {
+    expect(pagoSemCobranca(pago(30))).toBe(false);
+    expect(pagoSemCobranca(pago(0, [{ status: PaymentStatus.PAID }]))).toBe(
+      false,
+    );
+    expect(pagoSemCobranca({ ...pago(0), status: PaymentStatus.WAITING })).toBe(
+      false,
+    );
   });
 });

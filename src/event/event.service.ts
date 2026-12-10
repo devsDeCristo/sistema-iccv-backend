@@ -55,6 +55,7 @@ import {
   alocacoesForaDosGrupos,
   diferencaEmCentavos,
   ehPago,
+  pagoSemCobranca,
   parearTroca,
   valorDoIngresso,
 } from './troca-de-ingresso';
@@ -1205,6 +1206,8 @@ export class EventService {
               select: {
                 roleRegistrationId: true,
                 discountPercent: true,
+                createdAt: true,
+                waitlistedAt: true,
                 role: {
                   select: { groupId: true, group: { select: { name: true } } },
                 },
@@ -1288,13 +1291,9 @@ export class EventService {
           const antiga = saem.find((a) => a.roleRegistrationId === de)!;
           const nova = novas.find((n) => n.id === para)!;
           const pagamento = antiga.payment;
-          if (!pagamento) continue;
 
-          // a cobrança que a inscrição acabou de criar dá lugar à antiga, e
-          // o desconto segue com a pessoa
-          await tx.payment.deleteMany({
-            where: { userId, eventId, roleRegistrationId: para },
-          });
+          // a data de entrada no grupo fica (relatório de inscrições: a troca
+          // não é procura nova), e o desconto vai junto com o pagamento
           await tx.eventOnUsersRolesRegistration.update({
             where: {
               userId_eventId_roleRegistrationId: {
@@ -1303,10 +1302,29 @@ export class EventService {
                 roleRegistrationId: para,
               },
             },
-            data: { discountPercent: antiga.discountPercent },
+            data: {
+              createdAt: antiga.createdAt,
+              waitlistedAt: antiga.waitlistedAt,
+              ...(pagamento && { discountPercent: antiga.discountPercent }),
+            },
+          });
+          if (!pagamento) continue;
+
+          // a cobrança que a inscrição acabou de criar dá lugar à antiga
+          await tx.payment.deleteMany({
+            where: { userId, eventId, roleRegistrationId: para },
           });
 
-          if (!STATUS_JA_PAGOS.includes(pagamento.status)) {
+          // gratuito (ou 100% de desconto) é pago sem dinheiro nenhum: troca
+          // como o em aberto
+          const semCobranca = pagoSemCobranca(pagamento);
+
+          if (!STATUS_JA_PAGOS.includes(pagamento.status) || semCobranca) {
+            const valor = valorDoIngresso(
+              nova.price,
+              pagamento.productItems,
+              antiga.discountPercent,
+            );
             // em aberto: o link aberto com o valor antigo é anulado, e o
             // próximo "Pagar" gera outro com o ingresso novo
             await tx.paymentCheckout.updateMany({
@@ -1320,13 +1338,31 @@ export class EventService {
               where: { id: pagamento.id },
               data: {
                 roleRegistrationId: para,
-                amount: valorDoIngresso(
-                  nova.price,
-                  pagamento.productItems,
-                  antiga.discountPercent,
-                ),
+                amount: valor,
+                // o gratuito que passa a custar volta a esperar, como no
+                // produto comprado depois (`comprarProdutos`); o que fica
+                // gratuito é pago, como a inscrição gratuita nasce
+                ...(valor > 0
+                  ? semCobranca && {
+                      status: PaymentStatus.WAITING,
+                      method: PaymentMethod.OTHER,
+                    }
+                  : !semCobranca && {
+                      status: PaymentStatus.PAID,
+                      method: PaymentMethod.CASH,
+                    }),
               },
             });
+            if (semCobranca) {
+              // diferença de troca anterior ainda em aberto não tem mais de
+              // quê ser diferença
+              await tx.payment.deleteMany({
+                where: {
+                  differenceOfId: pagamento.id,
+                  status: { notIn: STATUS_JA_PAGOS },
+                },
+              });
+            }
             continue;
           }
 
@@ -1372,7 +1408,11 @@ export class EventService {
         for (const de of sobram) {
           const antiga = saem.find((a) => a.roleRegistrationId === de)!;
           if (!antiga.payment) continue;
-          if (ehPago(antiga.payment.status)) {
+          // o gratuito não tem dinheiro a perder: sai como o em aberto
+          if (
+            ehPago(antiga.payment.status) &&
+            !pagoSemCobranca(antiga.payment)
+          ) {
             throw new BadRequestException(
               `O ingresso de ${antiga.role.group.name} já foi pago. Troque por um ingresso de outro grupo em vez de só retirar.`,
             );
@@ -1474,6 +1514,8 @@ export class EventService {
           price: role.price,
           /** status do pagamento deste ingresso; nulo quando não há cobrança */
           paymentStatus: rr.payment?.status ?? null,
+          /** pago sem dinheiro nenhum: gratuito ou 100% de desconto */
+          pagoSemCobranca: !!rr.payment && pagoSemCobranca(rr.payment),
         });
       }
 
@@ -4026,9 +4068,16 @@ export class EventService {
                   group: true,
                 },
               },
-              // só o status: a tela avisa antes de remover quem já pagou
-              // (a remoção apaga o pagamento do ingresso junto)
-              payment: { select: { status: true } },
+              // o status: a tela avisa antes de remover quem já pagou (a
+              // remoção apaga o pagamento do ingresso junto); valor e
+              // diferenças dizem se o pago foi sem cobrança (gratuito)
+              payment: {
+                select: {
+                  status: true,
+                  amount: true,
+                  differences: { select: { status: true } },
+                },
+              },
             },
           },
         },

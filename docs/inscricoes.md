@@ -167,12 +167,25 @@ feito, o desconto e o termo.
      aplicado (`diferencaEmCentavos`). Diferença de troca anterior ainda em
      aberto é refeita; a paga abate. Mais barato, nada a cobrar: a sobra a
      organização devolve por fora;
-   - **estornado:** só acompanha a regra nova.
-4. Regra que sai sem outra no lugar leva a cobrança junto, **menos a paga**:
+   - **estornado:** só acompanha a regra nova;
+   - **pago sem cobrança** (`pagoSemCobranca`: pago com `amount` zero, ou
+     seja, ingresso gratuito ou desconto de 100% sem produto, e sem diferença
+     de troca paga): ninguém pagou nada, então troca como o em aberto. O valor
+     vira o da regra nova e, se ela custa, o status volta a `WAITING` (método
+     `OTHER`). Não nasce cobrança de diferença. O `amount` é o devido de quando
+     foi pago (preço e desconto de depois não mexem no pago), então um
+     ingresso pago cuja regra ficou gratuita depois segue a regra do pago.
+   - em aberto trocado por regra que sai de graça (valor zero) fica `PAID`
+     (`CASH`), como a inscrição gratuita nasce.
+4. A regra nova herda a data de entrada no grupo (`createdAt`, e
+   `waitlistedAt`) da que saiu: o relatório de inscrições não conta a troca
+   como procura nova. O desconto só vai junto quando há pagamento.
+5. Regra que sai sem outra no lugar leva a cobrança junto, **menos a paga**
+   (o pago sem cobrança sai como o em aberto):
    `400 - O ingresso de <grupo> já foi pago. Troque por um ingresso de outro
    grupo em vez de só retirar.`
 
-5. Quarto e transporte restritos (`groupTags`) a grupos em que a pessoa não
+6. Quarto e transporte restritos (`groupTags`) a grupos em que a pessoa não
    está mais saem (`alocacoesForaDosGrupos`). Sem tag, ou com algum grupo dela
    na tag, ficam. Equipe não tem restrição e fica. A resposta é
    `{ inscricoes, saiuDosQuartos, saiuDosTransportes }`, com os nomes, para a
