@@ -124,8 +124,16 @@ devolve o evento inteiro. A consulta e a resposta dela são próprias, e tudo é
 - **Nunca sai:** equipe, igreja, preços, produtos, termos, módulos ou cobrança.
 - **Só leitura:** inscrever-se, pagar e comprar continuam nas rotas autenticadas.
 
-Sem limite de requisições: o projeto não tem throttler, e o id é UUID v4, que não
-dá para adivinhar. Se a página for muito divulgada, entra o `@nestjs/throttler`.
+- **Imagens:** `logoUrl`/`coverUrl` também recusam aspas, parênteses, `;`, `\` e
+  espaço. A capa vai para um `url(...)` do CSS, e esses caracteres fechariam o
+  `url(...)` e abririam outra regra de CSS na página.
+- **Freio por IP (`dentroDoLimite`):** até 600 requisições por minuto por IP; passou
+  disso, `429`. O teto é folgado de propósito: depois de um aviso no culto, a
+  igreja inteira abre o link pelo mesmo Wi-Fi, ou seja, pelo mesmo IP. O freio
+  segura script em laço, não gente. O IP é o de quem chamou porque `trust proxy`
+  está ligado. A contagem fica na memória do processo: com mais de uma instância
+  da API, cada uma conta a sua, e aí o freio precisa ir para o proxy ou para um
+  store compartilhado.
 
 Arquivos: `src/event/evento-publico.controller.ts`, `src/event/evento-publico.spec.ts`.
 

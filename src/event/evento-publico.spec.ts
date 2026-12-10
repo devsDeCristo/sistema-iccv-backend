@@ -7,6 +7,7 @@ import {
 } from '@prisma/client';
 import {
   EventoPublicoController,
+  dentroDoLimite,
   paraOPublico,
 } from './evento-publico.controller';
 
@@ -99,7 +100,7 @@ describe('EventoPublicoController', () => {
   it('só procura evento ativo de igreja ativa com Eventos no plano', async () => {
     const { controller, findFirst } = montar(eventoDoBanco({}));
 
-    await controller.buscar(ID);
+    await controller.buscar(ID, { ip: '10.0.0.1' } as any);
 
     const { where, select } = findFirst.mock.calls[0][0];
     expect(where).toEqual({
@@ -118,8 +119,48 @@ describe('EventoPublicoController', () => {
   it('o que não pode ser visto responde 404, igual a inexistente', async () => {
     const { controller } = montar(null);
 
-    await expect(controller.buscar(ID)).rejects.toBeInstanceOf(
-      NotFoundException,
+    await expect(
+      controller.buscar(ID, { ip: '10.0.0.2' } as any),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('urls de imagem', () => {
+  it('recusa o que fecharia o url(...) do CSS', () => {
+    const publico = paraOPublico(
+      eventoDoBanco({
+        coverUrl: 'https://x.com/a.png);background:url(https://espiao.com/p',
+        logoUrl: "https://x.com/a.png' onerror='x",
+      }),
     );
+
+    expect(publico.data.coverUrl).toBeNull();
+    expect(publico.data.logoUrl).toBeNull();
+  });
+});
+
+describe('dentroDoLimite', () => {
+  it('segura o mesmo IP passado do teto e libera na janela seguinte', () => {
+    const ip = '203.0.113.9';
+    const agora = 1_000_000;
+
+    for (let i = 0; i < 600; i++) expect(dentroDoLimite(ip, agora)).toBe(true);
+    expect(dentroDoLimite(ip, agora)).toBe(false);
+    // outro IP não paga pelo primeiro
+    expect(dentroDoLimite('203.0.113.10', agora)).toBe(true);
+    // passou um minuto: janela nova
+    expect(dentroDoLimite(ip, agora + 60_000)).toBe(true);
+  });
+
+  it('o controller responde 429 passado o teto', async () => {
+    const controller = new EventoPublicoController({
+      event: { findFirst: jest.fn().mockResolvedValue(null) },
+    } as any);
+    const req = { ip: '198.51.100.7' } as any;
+    for (let i = 0; i < 600; i++) dentroDoLimite(req.ip);
+
+    await expect(controller.buscar(ID, req)).rejects.toMatchObject({
+      status: 429,
+    });
   });
 });
