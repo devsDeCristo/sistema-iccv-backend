@@ -49,7 +49,8 @@ O módulo carrega comentários de motivo no próprio código — resumo do que e
   capa e fotos de perfil são URLs gravadas por quem edita o evento ou o próprio
   perfil. `buscarImagem` só requisita `https` em `firebasestorage.googleapis.com`,
   `storage.googleapis.com` e `lh3.googleusercontent.com` (troca via
-  `IMAGE_FETCH_ALLOWED_HOSTS`), e confere cada redirect **antes** de segui-lo.
+  `IMAGE_FETCH_ALLOWED_HOSTS`), e confere cada redirect **antes** de segui-lo (o corpo do 3xx é
+  descartado, para não prender a conexão até o GC).
   Até 12/2026 o download do PDF buscava qualquer URL: uma "foto" apontando para
   `http://169.254.169.254/...` fazia a API requisitar a rede interna ao gerar o
   quadrante — e a foto de perfil qualquer usuário grava. URL recusada sai como

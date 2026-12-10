@@ -152,6 +152,16 @@ describe('dentroDoLimite', () => {
     expect(dentroDoLimite(ip, agora + 60_000)).toBe(true);
   });
 
+  it('o mapa não passa de 10 mil IPs, mesmo com todos dentro da janela', () => {
+    const agora = 5_000_000;
+    const ip = '192.0.2.1';
+    for (let i = 0; i < 601; i++) dentroDoLimite(ip, agora);
+    expect(dentroDoLimite(ip, agora)).toBe(false);
+    // 10 mil IPs novos no mesmo minuto: o mapa zera em vez de crescer
+    for (let i = 0; i < 10_000; i++) dentroDoLimite(`2001:db8::${i}`, agora);
+    expect(dentroDoLimite(ip, agora)).toBe(true);
+  });
+
   it('o controller responde 429 passado o teto', async () => {
     const controller = new EventoPublicoController({
       event: { findFirst: jest.fn().mockResolvedValue(null) },

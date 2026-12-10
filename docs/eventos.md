@@ -133,7 +133,9 @@ devolve o evento inteiro. A consulta e a resposta dela são próprias, e tudo é
   segura script em laço, não gente. O IP é o de quem chamou porque `trust proxy`
   está ligado. A contagem fica na memória do processo: com mais de uma instância
   da API, cada uma conta a sua, e aí o freio precisa ir para o proxy ou para um
-  store compartilhado.
+  store compartilhado. O mapa guarda no máximo 10 mil IPs: chegou nisso, zera
+  (12/2026). Antes ele só varria as janelas vencidas, e com 10 mil IPs vivos
+  no mesmo minuto nada saía — o mapa crescia e cada pedido varria tudo.
 
 Arquivos: `src/event/evento-publico.controller.ts`, `src/event/evento-publico.spec.ts`.
 

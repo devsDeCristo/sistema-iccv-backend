@@ -161,12 +161,10 @@ const LIMITE_POR_JANELA = 600;
 const acessosPorIp = new Map<string, { inicio: number; total: number }>();
 
 export function dentroDoLimite(ip: string, agora = Date.now()): boolean {
-  // as janelas vencidas saem de tempos em tempos, para o mapa não crescer
-  if (acessosPorIp.size > 10_000) {
-    for (const [chave, acesso] of acessosPorIp) {
-      if (agora - acesso.inicio >= JANELA_MS) acessosPorIp.delete(chave);
-    }
-  }
+  // Cheio, zera. Varrer só as vencidas não segurava: com 10 mil IPs vivos no
+  // minuto nada vencia, o mapa crescia e cada pedido varria tudo de novo.
+  // Quem tem 10 mil IPs já passa por um freio por IP de qualquer jeito.
+  if (acessosPorIp.size >= 10_000) acessosPorIp.clear();
 
   const acesso = acessosPorIp.get(ip);
   if (!acesso || agora - acesso.inicio >= JANELA_MS) {

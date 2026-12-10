@@ -53,6 +53,8 @@ export async function buscarImagem(
     if (resposta.status < 300 || resposta.status >= 400 || !destino) {
       return resposta;
     }
+    // corpo do 3xx não lido prende a conexão do undici até o GC
+    await resposta.body?.cancel();
     atual = new URL(destino, atual).toString();
   }
   return null;
