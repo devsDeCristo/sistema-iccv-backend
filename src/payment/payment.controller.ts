@@ -150,8 +150,7 @@ export class PaymentController {
   @ApiOperation({
     summary: 'Acompanhar o pagamento de uma inscrição só com pagamento',
   })
-  @Post('events/:idEvent/users/:idUser/payments/:paymentId/follow')
-  @HttpCode(200)
+  @Get('events/:idEvent/users/:idUser/payments/:paymentId/follow')
   async acompanharPagamento(
     @Param('idEvent') eventId: string,
     @Param('idUser') userId: string,

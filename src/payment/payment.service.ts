@@ -87,19 +87,7 @@ function ehLancamentoManual(anterior: PaymentStatus, novo?: PaymentStatus) {
 
 /** Ver `PaymentService.conferirPix`: uma pergunta ao gateway a cada 15 s */
 const INTERVALO_DA_CONFERENCIA = 15 * 1000;
-/**
- * A espera da inscrição consulta de 10 em 10 s, e cada consulta pergunta ao
- * gateway; 9 s e não 10, senão a consulta que chega um pouco antes da hora
- * responde do banco e a pergunta real vira de 20 em 20 s
- */
-const INTERVALO_DO_ACOMPANHAMENTO = 9 * 1000;
 const ultimaConferenciaDoPix = new Map<string, number>();
-/** a intenção ainda pode ser paga: vale perguntar ao gateway */
-const AINDA_EM_ABERTO: PaymentStatus[] = [
-  PaymentStatus.WAITING,
-  PaymentStatus.IN_ANALYSIS,
-  PaymentStatus.DECLINED,
-];
 
 /**
  * O que a tela de pagamentos lê do payload: o código da transação e o
@@ -1510,33 +1498,12 @@ export class PaymentService {
   async conferirPix(eventId: string, userId: string, referenceId: string) {
     const checkout = await this.checkoutPix(eventId, userId, referenceId);
 
-    await this.perguntarAoGateway(eventId, { ...checkout, referenceId });
-
-    return this.pixDoCheckout(eventId, userId, referenceId);
-  }
-
-  /**
-   * Pergunta ao gateway se a cobrança foi paga e aplica pelo caminho do aviso.
-   * No máximo uma pergunta por cobrança a cada `intervalo` (ver
-   * `conferirPix`).
-   */
-  private async perguntarAoGateway(
-    eventId: string,
-    checkout: {
-      referenceId: string;
-      checkoutId: string;
-      configId: string | null;
-      provider: PaymentProvider;
-      payment: { status: PaymentStatus };
-    },
-    intervalo = INTERVALO_DA_CONFERENCIA,
-  ) {
     const agora = Date.now();
-    const ultima = ultimaConferenciaDoPix.get(checkout.referenceId) ?? 0;
-    const podePerguntar = agora - ultima >= intervalo;
+    const ultima = ultimaConferenciaDoPix.get(referenceId) ?? 0;
+    const podePerguntar = agora - ultima >= INTERVALO_DA_CONFERENCIA;
 
     if (podePerguntar && checkout.payment.status !== PaymentStatus.PAID) {
-      ultimaConferenciaDoPix.set(checkout.referenceId, agora);
+      ultimaConferenciaDoPix.set(referenceId, agora);
       // ponytail: memória do processo; com mais de uma instância do backend o
       // intervalo vale por instância — mover para o banco ou Redis aí
       if (ultimaConferenciaDoPix.size > 5000) ultimaConferenciaDoPix.clear();
@@ -1551,13 +1518,10 @@ export class PaymentService {
 
       try {
         const charges = await resolvido.gateway.listCharges(
-          checkout.referenceId,
+          referenceId,
           resolvido.context,
           checkout.checkoutId,
         );
-        // nada cobrado ainda (o checkout hospedado do PagBank responde lista
-        // vazia antes do pagamento): o `reduce` sem valor inicial estouraria
-        if (!charges.length) return;
         const recente = charges.reduce((atual, item) =>
           item.createdAt > atual.createdAt ? item : atual,
         );
@@ -1565,7 +1529,7 @@ export class PaymentService {
         // "aguardando" não é novidade: gravar seria só carimbar a cobrança
         if (recente.status !== PaymentStatus.WAITING) {
           await this.updatePaymentWebhook(
-            checkout.referenceId,
+            referenceId,
             recente.status,
             recente.method,
             recente.payload,
@@ -1583,13 +1547,15 @@ export class PaymentService {
         if (!(error instanceof GatewayResourceNotFoundError)) throw error;
       }
     }
+
+    return this.pixDoCheckout(eventId, userId, referenceId);
   }
 
   /**
    * Inscrição só com pagamento, checkout aberto em outra aba: a tela da
-   * inscrição espera aqui até o pagamento se resolver. Pergunta ao gateway
-   * (o aviso dele pode não chegar, como em desenvolvimento) e diz em que pé
-   * está: aguardando, recusado (a pessoa ainda pode tentar outro cartão na
+   * inscrição espera aqui até o pagamento se resolver. Só lê o banco — quem
+   * atualiza o status é o aviso do gateway (e a reconciliação) — e diz em que
+   * pé está: aguardando, recusado (a pessoa ainda pode tentar outro cartão na
    * aba do pagamento), confirmado, não coube (estornado ou a devolver) ou
    * cancelado.
    */
@@ -1598,75 +1564,32 @@ export class PaymentService {
     userId: string,
     paymentId: string,
   ) {
-    const ler = () =>
-      this.prisma.payment.findFirst({
-        where: {
-          id: paymentId,
-          userId,
-          OR: [{ eventId }, { intentEventId: eventId }],
-        },
-        select: {
-          status: true,
-          intentEventId: true,
-          reviewRequired: true,
-          checkouts: { orderBy: { createdAt: 'desc' }, take: 1 },
-        },
-      });
+    const pagamento = await this.prisma.payment.findFirst({
+      where: {
+        id: paymentId,
+        userId,
+        OR: [{ eventId }, { intentEventId: eventId }],
+      },
+      select: { status: true, intentEventId: true, reviewRequired: true },
+    });
+    if (!pagamento) throw new NotFoundException('Pagamento não encontrado');
 
-    const antes = await ler();
-    if (!antes) throw new NotFoundException('Pagamento não encontrado');
-
-    const checkout = antes.checkouts[0];
-    if (
-      checkout &&
-      antes.intentEventId &&
-      AINDA_EM_ABERTO.includes(antes.status)
-    ) {
-      // gateway fora do ar, limite de chamadas (429), integração removida: a
-      // tela segue com o que o banco sabe, e a próxima consulta tenta de novo
-      try {
-        await this.perguntarAoGateway(
-          eventId,
-          { ...checkout, payment: { status: antes.status } },
-          INTERVALO_DO_ACOMPANHAMENTO,
-        );
-      } catch (erro) {
-        this.logger.warn(
-          `Acompanhamento de ${
-            checkout.referenceId
-          }: o gateway não respondeu (${(erro as Error)?.message})`,
-        );
-      }
-    }
-    // pago e ainda intenção: a conclusão caiu no meio (erro passageiro).
-    // Sem isto a tela esperaria a rotina de `retomarParadas`, de até 15 min;
-    // `concluir` é idempotente e seguro em paralelo com o aviso e o cron
-    if (
-      checkout &&
-      antes.intentEventId &&
-      antes.status === PaymentStatus.PAID &&
-      !antes.reviewRequired
-    ) {
-      await this.inscricaoPaga.concluir(checkout.referenceId);
-    }
-
-    const agora = (await ler()) ?? antes;
     const naoCoube =
-      !!agora.intentEventId &&
-      (agora.status === PaymentStatus.REFUNDED ||
-        (agora.status === PaymentStatus.PAID && agora.reviewRequired));
+      !!pagamento.intentEventId &&
+      (pagamento.status === PaymentStatus.REFUNDED ||
+        (pagamento.status === PaymentStatus.PAID && pagamento.reviewRequired));
 
     return {
       state: naoCoube
         ? 'NOT_INCLUDED'
-        : agora.status === PaymentStatus.PAID && !agora.intentEventId
+        : pagamento.status === PaymentStatus.PAID && !pagamento.intentEventId
         ? 'CONFIRMED'
-        : agora.status === PaymentStatus.CANCELED
+        : pagamento.status === PaymentStatus.CANCELED
         ? 'CANCELED'
-        : agora.status === PaymentStatus.DECLINED
+        : pagamento.status === PaymentStatus.DECLINED
         ? 'DECLINED'
         : 'WAITING',
-      refunded: agora.status === PaymentStatus.REFUNDED,
+      refunded: pagamento.status === PaymentStatus.REFUNDED,
     };
   }
 

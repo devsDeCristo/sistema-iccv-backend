@@ -3,83 +3,68 @@ import { PaymentService } from './payment.service';
 
 /**
  * Inscrição só com pagamento: a tela da inscrição espera o pagamento feito em
- * outra aba lendo daqui. O estado tem de bater com o que aconteceu.
+ * outra aba lendo daqui. Só o banco: quem muda o status é o aviso do gateway.
  */
 describe('acompanharPagamento', () => {
-  const montar = (antes: any, depois = antes, inscricaoPaga: any = {}) => {
-    const findFirst = jest
-      .fn()
-      .mockResolvedValueOnce(antes)
-      .mockResolvedValueOnce(depois);
+  const montar = (pagamento: any) => {
+    const registry = { porConfigId: jest.fn() };
     const service = new PaymentService(
-      { payment: { findFirst } } as any,
+      { payment: { findFirst: jest.fn().mockResolvedValue(pagamento) } } as any,
+      registry as any,
       {} as any,
-      inscricaoPaga,
     );
-    const perguntar = jest
-      .spyOn(service as any, 'perguntarAoGateway')
-      .mockResolvedValue(undefined);
-    return { service, perguntar };
+    return { service, registry };
   };
   const intencao = (status: PaymentStatus, extra = {}) => ({
     status,
     intentEventId: 'ev-1',
     reviewRequired: false,
-    checkouts: [{ referenceId: 'ref-1' }],
     ...extra,
   });
+  const estado = async (pagamento: any) => {
+    const { service, registry } = montar(pagamento);
+    const r = await service.acompanharPagamento('ev-1', 'u-1', 'p-1');
+    // nunca pergunta ao gateway
+    expect(registry.porConfigId).not.toHaveBeenCalled();
+    return r;
+  };
 
-  it('em aberto pergunta ao gateway; pago e inscrito é confirmado', async () => {
-    const { service, perguntar } = montar(
-      intencao(PaymentStatus.WAITING),
-      intencao(PaymentStatus.PAID, { intentEventId: null }),
-    );
-    await expect(
-      service.acompanharPagamento('ev-1', 'u-1', 'p-1'),
-    ).resolves.toEqual({ state: 'CONFIRMED', refunded: false });
-    expect(perguntar).toHaveBeenCalled();
+  it('cada situação do banco vira o estado da tela', async () => {
+    expect(await estado(intencao(PaymentStatus.WAITING))).toEqual({
+      state: 'WAITING',
+      refunded: false,
+    });
+    expect(await estado(intencao(PaymentStatus.DECLINED))).toEqual({
+      state: 'DECLINED',
+      refunded: false,
+    });
+    expect(await estado(intencao(PaymentStatus.CANCELED))).toEqual({
+      state: 'CANCELED',
+      refunded: false,
+    });
+    // pago e inscrito: a intenção virou inscrição
+    expect(
+      await estado(intencao(PaymentStatus.PAID, { intentEventId: null })),
+    ).toEqual({ state: 'CONFIRMED', refunded: false });
+    // pago sem vaga: estornado, ou à espera da tesouraria
+    expect(await estado(intencao(PaymentStatus.REFUNDED))).toEqual({
+      state: 'NOT_INCLUDED',
+      refunded: true,
+    });
+    expect(
+      await estado(intencao(PaymentStatus.PAID, { reviewRequired: true })),
+    ).toEqual({ state: 'NOT_INCLUDED', refunded: false });
+    // pago e ainda intenção: a conclusão vem logo (aviso, cron)
+    expect(await estado(intencao(PaymentStatus.PAID))).toEqual({
+      state: 'WAITING',
+      refunded: false,
+    });
   });
 
-  it('pago sem vaga: estornado ou à espera da tesouraria', async () => {
-    const estornado = montar(intencao(PaymentStatus.REFUNDED));
+  it('pagamento de outra pessoa ou de outro evento: não encontrado', async () => {
+    const { service } = montar(null);
     await expect(
-      estornado.service.acompanharPagamento('ev-1', 'u-1', 'p-1'),
-    ).resolves.toEqual({ state: 'NOT_INCLUDED', refunded: true });
-    expect(estornado.perguntar).not.toHaveBeenCalled();
-
-    const manual = montar(
-      intencao(PaymentStatus.PAID, { reviewRequired: true }),
-    );
-    await expect(
-      manual.service.acompanharPagamento('ev-1', 'u-1', 'p-1'),
-    ).resolves.toEqual({ state: 'NOT_INCLUDED', refunded: false });
-  });
-
-  // a conclusão caiu no meio: sem isto a tela esperava a rotina (até 15 min)
-  it('pago e ainda intenção: a consulta conclui', async () => {
-    const concluir = jest.fn();
-    const { service } = montar(
-      intencao(PaymentStatus.PAID),
-      intencao(PaymentStatus.PAID, { intentEventId: null }),
-      { concluir },
-    );
-    await expect(
-      service.acompanharPagamento('ev-1', 'u-1', 'p-1'),
-    ).resolves.toEqual({ state: 'CONFIRMED', refunded: false });
-    expect(concluir).toHaveBeenCalledWith('ref-1');
-  });
-
-  it('cancelada não pergunta; recusada continua em aberto', async () => {
-    const cancelada = montar(intencao(PaymentStatus.CANCELED));
-    await expect(
-      cancelada.service.acompanharPagamento('ev-1', 'u-1', 'p-1'),
-    ).resolves.toEqual({ state: 'CANCELED', refunded: false });
-    expect(cancelada.perguntar).not.toHaveBeenCalled();
-
-    const recusada = montar(intencao(PaymentStatus.DECLINED));
-    await expect(
-      recusada.service.acompanharPagamento('ev-1', 'u-1', 'p-1'),
-    ).resolves.toEqual({ state: 'DECLINED', refunded: false });
-    expect(recusada.perguntar).toHaveBeenCalled();
+      service.acompanharPagamento('ev-1', 'u-2', 'p-1'),
+    ).rejects.toThrow('Pagamento não encontrado');
   });
 });

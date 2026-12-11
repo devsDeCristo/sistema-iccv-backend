@@ -164,25 +164,15 @@ falha de leitura era lançada fora da promise e derrubava o processo.
 ## Acompanhar o pagamento (`acompanharPagamento`)
 
 Com o checkout aberto em outra aba, a tela da inscrição espera o resultado
-consultando `.../payments/:paymentId/follow`. Com a intenção em aberto
-(aguardando, em análise ou recusada) ele pergunta ao gateway pelo mesmo
-caminho do "já paguei" do Pix (`perguntarAoGateway`). A tela consulta de 10
-em 10 s, e cada consulta pergunta ao gateway (no máximo uma pergunta a cada
-9 s por cobrança; o "já paguei" do Pix continua com 15 s) — o aviso do gateway pode não chegar, como em desenvolvimento.
-Responde `state`:
+consultando `GET .../payments/:paymentId/follow` de 10 em 10 s. **Só lê o
+banco**: quem atualiza o status é o aviso do gateway (webhook) e, sem ele, a
+reconciliação. Responde `state`:
 
-- `WAITING`: ainda não pago;
+- `WAITING`: ainda não pago (ou pago e a conclusão ainda saindo);
 - `DECLINED`: recusado; ainda pode ser pago com outro cartão na mesma aba;
 - `CONFIRMED`: pago e inscrito (a intenção virou inscrição);
-- `NOT_INCLUDED`: pago sem vaga; `refunded` diz se já foi estornado ou se a
-  organização devolve;
+- `NOT_INCLUDED`: pago sem vaga; `refunded` diz se já foi estornado;
 - `CANCELED`: a tentativa não vale mais.
-
-Pago e ainda intenção (a conclusão caiu no meio) é concluído pela própria
-consulta, em vez de esperar `retomarParadas`. Erro do gateway (fora do ar,
-429, integração removida) não derruba a consulta: ela responde com o que o
-banco sabe. Lista de cobranças vazia (checkout hospedado do PagBank antes do
-pagamento) é "nada novo" — também no "já paguei" do Pix, onde antes estourava.
 
 ## Rotas
 
@@ -192,7 +182,7 @@ pagamento) é "nada novo" — também no "já paguei" do Pix, onde antes estoura
 | `GET churches/:churchId/payment-providers` → `paymentRequired` | admin da igreja |
 | `GET events/:id` → `church.paymentRequired` (vale agora) | público |
 | `POST events/:idEvent/users/:idUser/payments/pix/:referenceId/receipt` | o inscrito |
-| `POST events/:idEvent/users/:idUser/payments/:paymentId/follow` → `{ state, refunded }` | o inscrito |
+| `GET events/:idEvent/users/:idUser/payments/:paymentId/follow` → `{ state, refunded }` | o inscrito |
 | `GET events/:idEvent/payments/manual-refunds` | admin, tesoureiro do evento |
 | `PATCH payments/:paymentId/review { approved }` | admin, tesoureiro do evento |
 
