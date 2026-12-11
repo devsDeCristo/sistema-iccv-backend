@@ -20,6 +20,7 @@ describe('comprovante privado', () => {
         },
       } as any,
       {} as any,
+      {} as any,
     );
 
   afterEach(() => baixar.mockClear());

@@ -89,6 +89,11 @@ teste de qualquer forma.
 A preferência leva referência interna, itens, dados do pagador, `back_urls`,
 `notification_url` e janela de expiração. Dois detalhes que já custaram caro:
 
+- **`auto_return` só com volta `https`** (10/12/2026). Com `back_urls` em
+  `http://localhost` o Mercado Pago recusa a preferência inteira (`400
+  invalid_auto_return: back_url.success must be defined`), e todo pagamento
+  por cartão falhava em desenvolvimento. Em produção o front é `https` e nada
+  muda; no local a pessoa volta pelo botão do checkout.
 - **`unit_price` é em reais**, não em centavos. É a única das quatro casas
   assim. Trocar as duas coisas cobra cem vezes o valor certo.
 - **`X-Idempotency-Key` é a nossa referência.** O Mercado Pago devolve a
@@ -246,3 +251,10 @@ está com o status certo, então nada as reescreve.
 - [Realizar compras de teste](https://www.mercadopago.com.br/developers/pt/docs/checkout-pro/integration-test/test-purchases)
 - [Webhooks](https://www.mercadopago.com.br/developers/pt/docs/checkout-bricks/additional-content/your-integrations/notifications/webhooks)
 - [Prefixo do Access Token de teste](https://www.mercadopago.com.br/developers/pt/docs/qr-code/test-integration)
+
+## Estorno (10/12/2026)
+
+`refund` (inscrição só com pagamento, `docs/inscricao-so-com-pagamento.md`):
+pedido da API de Orders estorna por `POST /v1/orders/{id}/refund`; checkout
+estorna cada pagamento `approved` da referência por
+`POST /v1/payments/{id}/refunds`. `X-Idempotency-Key: estorno-<id>`.

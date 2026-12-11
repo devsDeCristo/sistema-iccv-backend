@@ -329,7 +329,11 @@ export async function reativarCompras(
         by: ['variantId'],
         where: {
           variantId: { in: [...new Set(itens.map((item) => item.variantId))] },
-          payment: { status: { notIn: STATUS_QUE_LIBERAM_ESTOQUE } },
+          // a intenção (inscrição só com pagamento) não reserva estoque
+          payment: {
+            status: { notIn: STATUS_QUE_LIBERAM_ESTOQUE },
+            intentEventId: null,
+          },
         },
         _sum: { quantity: true },
       })

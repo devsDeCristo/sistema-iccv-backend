@@ -304,6 +304,33 @@ export class PagbankGateway implements PaymentGateway {
     await this.client.inactivateCheckout(checkoutId, this.cred(ctx), ctx.mode);
   }
 
+  /** Cada cobrança paga da referência (ou da order do Pix) volta inteira */
+  async refund(
+    referenceId: string,
+    ctx: GatewayContext,
+    checkoutId?: string,
+  ): Promise<void> {
+    const cobrancas: any[] = ehOrder(checkoutId)
+      ? (await this.client.getOrder(checkoutId, this.cred(ctx), ctx.mode))
+          ?.charges ?? []
+      : await this.client.getCharges(referenceId, this.cred(ctx), ctx.mode);
+
+    const pagas = cobrancas.filter((cobranca) => cobranca?.status === 'PAID');
+    if (!pagas.length) {
+      throw new GatewayResourceNotFoundError('PagBank', referenceId);
+    }
+
+    for (const cobranca of pagas) {
+      await this.client.refundCharge(
+        cobranca.id,
+        // o que entrou de fato; o valor pedido só na falta do resumo
+        Number(cobranca.amount?.summary?.paid ?? cobranca.amount?.value),
+        this.cred(ctx),
+        ctx.mode,
+      );
+    }
+  }
+
   /**
    * A autenticidade do PagBank não se resolve por assinatura.
    *

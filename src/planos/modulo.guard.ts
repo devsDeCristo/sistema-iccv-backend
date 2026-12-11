@@ -65,9 +65,9 @@ export class ModuloGuard implements CanActivate {
     if (!eventId && p.paymentId) {
       const pagamento = await this.prisma.payment.findUnique({
         where: { id: p.paymentId },
-        select: { eventId: true },
+        select: { eventId: true, intentEventId: true },
       });
-      eventId = pagamento?.eventId ?? null;
+      eventId = pagamento?.eventId ?? pagamento?.intentEventId ?? null;
     }
     if (eventId) {
       const evento = await this.prisma.event.findUnique({

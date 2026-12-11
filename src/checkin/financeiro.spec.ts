@@ -100,7 +100,8 @@ describe('check-in — quem sai do evento', () => {
       user: { findUnique: async () => ({ id: 'u' }) },
       event: { findUnique: async () => ({ id: 'ev' }) },
       eventOnUsersRolesRegistration: {
-        findFirst: async () => ({ userId: 'u' }),
+        findFirst: async () => ({ userId: 'u', role: { groupId: 'g' } }),
+        count: async () => 0,
       },
       $transaction: (fn: any) => fn(tx),
     };
@@ -111,5 +112,40 @@ describe('check-in — quem sai do evento', () => {
     expect(tx.checkin.deleteMany).toHaveBeenCalledWith({
       where: { userId: 'u', eventId: 'ev' },
     });
+  });
+
+  it('inscrita em outro grupo, sai só do grupo da regra', async () => {
+    const tx: any = {
+      eventOnUsersRolesRegistration: {
+        findMany: async () => [{ roleRegistrationId: 'r' }],
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      paymentCheckout: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      payment: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      checkin: { deleteMany: jest.fn() },
+      eventOnUsers: { deleteMany: jest.fn() },
+    };
+    const prisma = {
+      user: { findUnique: async () => ({ id: 'u' }) },
+      event: { findUnique: async () => ({ id: 'ev' }) },
+      eventOnUsersRolesRegistration: {
+        findFirst: async () => ({ userId: 'u', role: { groupId: 'g' } }),
+        count: async () => 1,
+      },
+      $transaction: (fn: any) => fn(tx),
+    };
+    const service = new EventService(prisma as any, {} as any, {} as any);
+
+    await service.removeUserFromEvent('u', 'ev', 'r');
+
+    const dosIngressos = {
+      where: { userId: 'u', eventId: 'ev', roleRegistrationId: { in: ['r'] } },
+    };
+    expect(tx.payment.deleteMany).toHaveBeenCalledWith(dosIngressos);
+    expect(tx.eventOnUsersRolesRegistration.deleteMany).toHaveBeenCalledWith(
+      dosIngressos,
+    );
+    expect(tx.eventOnUsers.deleteMany).not.toHaveBeenCalled();
+    expect(tx.checkin.deleteMany).not.toHaveBeenCalled();
   });
 });

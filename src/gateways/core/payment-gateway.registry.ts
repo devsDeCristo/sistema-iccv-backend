@@ -117,6 +117,28 @@ export class PaymentGatewayRegistry {
   }
 
   /**
+   * Inscrição só com pagamento vale agora nesta igreja? A chave ligada não
+   * basta: sem cobrança online ninguém conseguiria pagar, e aí ninguém se
+   * inscreveria. Nesse caso a inscrição segue o caminho de sempre.
+   */
+  async igrejaExigePagamentoNaHora(churchId: string): Promise<boolean> {
+    const igreja = await this.prisma.church.findUnique({
+      where: { id: churchId },
+      select: { paymentRequired: true },
+    });
+    return !!igreja?.paymentRequired && this.igrejaCobraOnline(churchId);
+  }
+
+  /** O mesmo, pela igreja dona do evento */
+  async igrejaExigePagamentoNaHoraDoEvento(eventId: string): Promise<boolean> {
+    const evento = await this.prisma.event.findUnique({
+      where: { id: eventId },
+      select: { churchId: true },
+    });
+    return !!evento && this.igrejaExigePagamentoNaHora(evento.churchId);
+  }
+
+  /**
    * A taxa de serviço que esta igreja repassa ao inscrito, por caminho (Pix na
    * nossa tela, checkout do gateway) — ver `taxasDeServico`. Nula sem gateway
    * ativo ou sem repasse.

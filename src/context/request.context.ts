@@ -63,6 +63,12 @@ export interface RequestContext {
    * status sozinho e dinheiro que alguém mudou não são o mesmo evento.
    */
   source?: OrigemDaEscrita;
+  /**
+   * Escritas que vão ser desfeitas (a simulação de `conferirAntesDeCobrar`):
+   * o log de auditoria é gravado fora da transação e sobreviveria ao
+   * rollback, contando uma inscrição que nunca existiu.
+   */
+  semAuditoria?: boolean;
 }
 
 export const requestContext = new AsyncLocalStorage<RequestContext>();

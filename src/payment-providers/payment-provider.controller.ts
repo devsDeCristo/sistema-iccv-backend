@@ -93,6 +93,20 @@ export class PaymentProviderController {
     return this.service.definirModulo(churchId, dto.enabled);
   }
 
+  /**
+   * Inscrição só com pagamento: liga ou desliga para a igreja toda. Decisão
+   * da igreja (admin), não da plataforma: só muda o fluxo de quem se inscreve
+   * pela página do evento.
+   */
+  @ApiOperation({ summary: 'Ligar ou desligar a inscrição só com pagamento' })
+  @Patch('churches/:churchId/payment-providers/payment-required')
+  definirPagamentoNaHora(
+    @Param('churchId') churchId: string,
+    @Body() dto: DefinirCobrancaDto,
+  ) {
+    return this.service.definirPagamentoNaHora(churchId, dto.enabled);
+  }
+
   @ApiOperation({
     summary: 'Salva as credenciais de uma integração',
     description:

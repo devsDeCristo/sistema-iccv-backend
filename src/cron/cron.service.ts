@@ -18,6 +18,7 @@ import { ehPixEstatico } from 'src/gateways/core/pix-estatico';
 import { conferirValorPago } from 'src/payment/amount-check';
 import { devidoHojeDoCheckout } from 'src/payment/payment.service';
 import { SEM_COBRANCA_ONLINE } from 'src/planos/modulos';
+import { InscricaoPagaService } from 'src/event/inscricao-paga.service';
 
 /** O que a rodada fez, para quem a disparou pelo painel poder ler na tela */
 export interface ResumoDaReconciliacao {
@@ -65,7 +66,20 @@ export class CronService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly registry: PaymentGatewayRegistry,
+    private readonly inscricaoPaga: InscricaoPagaService,
   ) {}
+
+  /**
+   * Inscrição só com pagamento: a intenção que ficou paga sem virar inscrição
+   * nem estorno (o servidor caiu no meio) é retomada. Rotina curta e à parte
+   * da reconciliação: quem pagou não espera três horas pela inscrição.
+   */
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  retomarInscricoesPagas() {
+    return runAsJob('retomarInscricoesPagas', () =>
+      this.inscricaoPaga.retomarParadas(),
+    );
+  }
 
   @Cron(CronExpression.EVERY_3_HOURS)
   reconcilePayments() {
@@ -92,12 +106,40 @@ export class CronService {
     // 1. Busca todos os pagamentos pendentes ou em análise no banco
     const pendentes = await this.prisma.payment.findMany({
       where: {
-        status: { in: [PaymentStatus.WAITING, PaymentStatus.IN_ANALYSIS] },
         checkouts: { some: {} },
-        ...(filtro?.eventId ? { eventId: filtro.eventId } : {}),
+        AND: [
+          {
+            OR: [
+              {
+                status: {
+                  in: [PaymentStatus.WAITING, PaymentStatus.IN_ANALYSIS],
+                },
+              },
+              // inscrição só com pagamento: a tentativa trocada por uma nova
+              // sai daqui, mas o link dela pode ter sido pago no gateway. O
+              // checkout dela expira em 24 h sem pagamento (`desistirSeVelho`)
+              {
+                status: PaymentStatus.CANCELED,
+                intentEventId: { not: null },
+              },
+            ],
+          },
+          // a intenção é do evento dela também
+          ...(filtro?.eventId
+            ? [
+                {
+                  OR: [
+                    { eventId: filtro.eventId },
+                    { intentEventId: filtro.eventId },
+                  ],
+                },
+              ]
+            : []),
+        ],
       },
       select: {
         eventId: true,
+        intentEventId: true,
         checkouts: {
           orderBy: { createdAt: 'desc' },
           take: 1,
@@ -126,7 +168,8 @@ export class CronService {
         )
         .map((checkout) => ({
           ...checkout,
-          eventId: pagamento.eventId,
+          // a intenção também para com o módulo desligado
+          eventId: pagamento.eventId ?? pagamento.intentEventId,
         })),
     );
 
@@ -207,7 +250,13 @@ export class CronService {
           ),
         );
 
-        if (pagamentoNoBanco.status === statusConferido) {
+        // a intenção trocada por uma nova só volta se foi paga: "aguardando"
+        // no gateway não a ressuscita
+        const canceladaSemPagar =
+          pagamentoNoBanco.status === PaymentStatus.CANCELED &&
+          statusConferido !== PaymentStatus.PAID;
+
+        if (pagamentoNoBanco.status === statusConferido || canceladaSemPagar) {
           this.logger.log(
             `Pagamento ${cobranca.referenceId} já está com status ${statusConferido}, pulando...`,
           );
@@ -238,6 +287,14 @@ export class CronService {
             });
           }
         });
+
+        // inscrição só com pagamento: o pago que só a rotina viu vira inscrição
+        if (
+          pagamentoNoBanco.intentEventId &&
+          statusConferido === PaymentStatus.PAID
+        ) {
+          await this.inscricaoPaga.concluir(cobranca.referenceId);
+        }
 
         atualizadas += 1;
 

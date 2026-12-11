@@ -435,6 +435,16 @@ não é chamado; o cartão continua indo para o PayPal como sempre.
 
 Testes: `src/gateways/pix-estatico.spec.ts`.
 
+#### Com a inscrição só com pagamento
+
+Como nada confirma este Pix, a tela pede o **comprovante** (`receiptRequired`),
+e é o envio dele que conclui a inscrição, sempre como **pago – ação
+necessária**. A leitura do comprovante (OCR) só faz a triagem para a tesouraria,
+que aprova ou recusa. Ver `docs/inscricao-so-com-pagamento.md`.
+
+O estorno automático (`refund`) usa `POST /v2/payments/captures/{id}/refund`
+em cada captura `COMPLETED` do pedido, com `PayPal-Request-Id: estorno-<id>`.
+
 ### A documentação do Pix está errada nos nomes dos campos
 
 **Armadilha já pisada (11/11/2026, produção).** A página de criação de pedido do

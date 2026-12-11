@@ -178,7 +178,12 @@ export class MercadoPagoGateway implements PaymentGateway {
         ).map((f) => ({ id: TIPO_NO_MERCADO_PAGO[f] })),
         ...(parcelas && { installments: parcelas }),
       },
-      auto_return: 'approved',
+      // o Mercado Pago recusa `auto_return` com volta para endereço local
+      // ("back_url.success must be defined"): em desenvolvimento a pessoa
+      // volta pelo botão do checkout
+      ...(pedido.redirectUrl.startsWith('https://') && {
+        auto_return: 'approved',
+      }),
       notification_url: pedido.paymentNotificationUrl,
       expires: true,
       expiration_date_from: new Date().toISOString(),
@@ -327,6 +332,32 @@ export class MercadoPagoGateway implements PaymentGateway {
     }
 
     await this.client.expirePreference(checkoutId, this.cred(ctx));
+  }
+
+  /**
+   * Pix na nossa tela é uma order: estorna a order. No Checkout Pro o
+   * dinheiro está nos pagamentos da referência: cada aprovado é estornado.
+   */
+  async refund(
+    referenceId: string,
+    ctx: GatewayContext,
+    checkoutId?: string,
+  ): Promise<void> {
+    if (ehOrder(checkoutId)) {
+      await this.client.refundOrder(checkoutId, this.cred(ctx));
+      return;
+    }
+
+    const aprovados = (
+      await this.client.searchPayments(referenceId, this.cred(ctx))
+    ).filter((pagamento) => pagamento?.status === 'approved');
+    if (!aprovados.length) {
+      throw new GatewayResourceNotFoundError('Mercado Pago', referenceId);
+    }
+
+    for (const pagamento of aprovados) {
+      await this.client.refundPayment(String(pagamento.id), this.cred(ctx));
+    }
   }
 
   /**

@@ -49,7 +49,7 @@ describe('reconciliação — pedido que o gateway não conhece', () => {
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
 
     return {
-      service: new CronService(banco as any, registry as any),
+      service: new CronService(banco as any, registry as any, {} as any),
       updateMany,
     };
   };
@@ -114,7 +114,10 @@ describe('limpeza do histórico de acesso', () => {
       sessionPageView: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
       userSession: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
     };
-    return { service: new CronService(banco as any, {} as any), banco };
+    return {
+      service: new CronService(banco as any, {} as any, {} as any),
+      banco,
+    };
   };
   const umAnoAtras = () => Date.now() - 365 * 86_400_000;
 
@@ -152,5 +155,93 @@ describe('limpeza do histórico de acesso', () => {
     expect(banco.$executeRaw).not.toHaveBeenCalled();
     expect(banco.sessionPageView.deleteMany).not.toHaveBeenCalled();
     expect(banco.userSession.deleteMany).toHaveBeenCalled();
+  });
+});
+
+/**
+ * Inscrição só com pagamento: a tentativa trocada por uma nova (cancelada)
+ * ainda é conferida — o link dela pode ter sido pago —, mas só volta se pagou,
+ * e a do evento com o módulo desligado fica de fora como as outras.
+ */
+describe('reconciliação — intenção cancelada', () => {
+  const montar = (statusNoGateway: string, desligado = false) => {
+    const banco = {
+      payment: {
+        findMany: jest
+          .fn()
+          // as pendentes; depois, o que a cobrança deve hoje
+          .mockResolvedValueOnce([
+            {
+              eventId: null,
+              intentEventId: 'ev',
+              checkouts: [
+                {
+                  referenceId: 'ref-1',
+                  checkoutId: 'ORDER-1',
+                  provider: PaymentProvider.PAYPAL,
+                  configId: 'config-1',
+                  chargedAmountCents: 25000,
+                  createdAt: new Date(),
+                  status: CheckoutStatus.INACTIVE,
+                },
+              ],
+            },
+          ])
+          .mockResolvedValue([{ amount: 250, intentRole: { price: 250 } }]),
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ status: 'CANCELED', intentEventId: 'ev' }),
+      },
+      event: {
+        findMany: jest.fn().mockResolvedValue(desligado ? [{ id: 'ev' }] : []),
+      },
+      $transaction: jest.fn(),
+    };
+    const listCharges = jest.fn().mockResolvedValue([
+      {
+        status: statusNoGateway,
+        paidAmountCents: 25000,
+        createdAt: new Date(),
+        method: 'PIX',
+        payload: {},
+      },
+    ]);
+    const registry = {
+      porConfigId: jest
+        .fn()
+        .mockResolvedValue({ gateway: { listCharges }, context: {} }),
+    };
+    const inscricaoPaga = { concluir: jest.fn() };
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    return {
+      service: new CronService(
+        banco as any,
+        registry as any,
+        inscricaoPaga as any,
+      ),
+      banco,
+      listCharges,
+      inscricaoPaga,
+    };
+  };
+
+  it('ainda aguardando no gateway: continua cancelada', async () => {
+    const { service, banco } = montar('WAITING');
+    await service.reconciliar();
+    expect(banco.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('paga no gateway: dá baixa e conclui a inscrição (ou o estorno)', async () => {
+    const { service, banco, inscricaoPaga } = montar('PAID');
+    banco.$transaction.mockResolvedValue(undefined);
+    await service.reconciliar();
+    expect(banco.$transaction).toHaveBeenCalled();
+    expect(inscricaoPaga.concluir).toHaveBeenCalledWith('ref-1');
+  });
+
+  it('igreja com o módulo desligado: nem pergunta ao gateway', async () => {
+    const { service, listCharges } = montar('PAID', true);
+    await service.reconciliar();
+    expect(listCharges).not.toHaveBeenCalled();
   });
 });

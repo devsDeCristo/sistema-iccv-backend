@@ -77,7 +77,7 @@ describe('baixa manual em dinheiro', () => {
       event: { findUnique: async () => ({ name: 'Retiro' }) },
       $transaction: (fn: any) => fn(tx),
     };
-    const service = new PaymentService(prisma as any, {} as any);
+    const service = new PaymentService(prisma as any, {} as any, {} as any);
     const baixa = (method: PaymentMethod) =>
       service.updatePaymentStatus(
         'p-1',

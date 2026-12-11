@@ -79,6 +79,22 @@ export interface PaymentGateway {
   inactivateCheckout(checkoutId: string, ctx: GatewayContext): Promise<void>;
 
   /**
+   * Devolve inteiro o que foi pago nesta referência. Existe para a inscrição
+   * só com pagamento: o dinheiro entrou, mas a vaga (ou o estoque) acabou
+   * enquanto a pessoa pagava. Opcional — sem ele (InfinitePay, Pix estático)
+   * o estorno é manual, pela tesouraria.
+   *
+   * Lança em qualquer falha: quem chama precisa saber que o dinheiro não
+   * voltou. Cada chamada leva chave de idempotência, então repetir (o aviso
+   * do gateway e a reconciliação ao mesmo tempo) não devolve duas vezes.
+   */
+  refund?(
+    referenceId: string,
+    ctx: GatewayContext,
+    checkoutId?: string,
+  ): Promise<void>;
+
+  /**
    * A notificação é mesmo desta casa?
    *
    * Chamada **antes** de qualquer interpretação do corpo. Devolver `false`

@@ -60,6 +60,8 @@ import { valorDoIngresso } from 'src/event/troca-de-ingresso';
 import { SELECT_MODULOS, cobraOnline } from 'src/planos/modulos';
 import { eventoTerminou } from 'src/certificado/certificado-regras';
 import { termoDeRecebimento } from './termo-de-recebimento';
+import { InscricaoPagaService } from 'src/event/inscricao-paga.service';
+import { triarComprovante } from './triagem-do-comprovante';
 /**
  * Os estados que só se alcançam quando alguém declara, pela mão, que o
  * dinheiro chegou ou está a caminho: baixa direta e comprovante anexado.
@@ -85,7 +87,19 @@ function ehLancamentoManual(anterior: PaymentStatus, novo?: PaymentStatus) {
 
 /** Ver `PaymentService.conferirPix`: uma pergunta ao gateway a cada 15 s */
 const INTERVALO_DA_CONFERENCIA = 15 * 1000;
+/**
+ * A espera da inscrição consulta de 10 em 10 s, e cada consulta pergunta ao
+ * gateway; 9 s e não 10, senão a consulta que chega um pouco antes da hora
+ * responde do banco e a pergunta real vira de 20 em 20 s
+ */
+const INTERVALO_DO_ACOMPANHAMENTO = 9 * 1000;
 const ultimaConferenciaDoPix = new Map<string, number>();
+/** a intenção ainda pode ser paga: vale perguntar ao gateway */
+const AINDA_EM_ABERTO: PaymentStatus[] = [
+  PaymentStatus.WAITING,
+  PaymentStatus.IN_ANALYSIS,
+  PaymentStatus.DECLINED,
+];
 
 /**
  * O que a tela de pagamentos lê do payload: o código da transação e o
@@ -97,6 +111,8 @@ const CHAVES_DO_PAYLOAD_NA_TELA = [
   'comprovanteFilePath',
   'comprovanteFileUrl',
   'comprovanteFileType',
+  // a leitura do comprovante do Pix estático: é o que a tesouraria confere
+  'triagem',
 ] as const;
 
 function payloadParaATela(payload: unknown) {
@@ -166,6 +182,18 @@ const ACCEPTED_RECEIPT_MIME_TYPES = [
   'application/pdf',
 ];
 
+const TAMANHO_MAXIMO_DO_COMPROVANTE = 10 * 1024 * 1024;
+
+/**
+ * O comprovante do Pix estático vale para a intenção aguardando — ou para a
+ * cancelada por uma tentativa nova: o QR estático não vence, e quem pagou o
+ * antigo não pode ficar sem ter como mostrar.
+ */
+const STATUS_DO_COMPROVANTE: PaymentStatus[] = [
+  PaymentStatus.WAITING,
+  PaymentStatus.CANCELED,
+];
+
 /**
  * De qual casa e de qual credencial veio o retorno que está sendo aplicado.
  * Ver `PaymentService.filtroDaCasa`.
@@ -225,6 +253,8 @@ export function centavosACobrar(
       discountPercent?: number | null;
       role?: { price?: number | null } | null;
     } | null;
+    /** inscrição só com pagamento: o ingresso pedido, ainda sem inscrição */
+    intentRole?: { price?: number | null } | null;
     productItems?: { unitPrice: number; quantity: number }[];
     /** diferença de troca de ingresso: cobra o `amount`, já com o desconto */
     differenceOfId?: string | null;
@@ -240,7 +270,8 @@ export function centavosACobrar(
       ingressos += Math.round((pagamento.amount ?? 0) * 100);
       continue;
     }
-    const preco = pagamento.eventUserRole?.role?.price ?? 0;
+    const preco =
+      (pagamento.eventUserRole?.role ?? pagamento.intentRole)?.price ?? 0;
     if (preco > 0) ingressos += Math.round(preco * 100);
     desconto += ((pagamento.eventUserRole?.discountPercent ?? 0) / 100) * preco;
 
@@ -277,6 +308,7 @@ export async function devidoHojeDoCheckout(
       eventUserRole: {
         select: { discountPercent: true, role: { select: { price: true } } },
       },
+      intentRole: { select: { price: true } },
     },
   });
   return pagamentos.length ? centavosACobrar(pagamentos) : null;
@@ -305,6 +337,7 @@ export class PaymentService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly registry: PaymentGatewayRegistry,
+    private readonly inscricaoPaga: InscricaoPagaService,
   ) {}
 
   private readonly logger = new Logger(PaymentService.name);
@@ -496,20 +529,27 @@ export class PaymentService {
       if (!user) throw new NotFoundException('User not found');
 
       // Busca pagamentos
-      const payments = await this.prisma.payment.findMany({
+      const encontrados = await this.prisma.payment.findMany({
         where: {
           userId,
-          eventId,
-          // ingressos pela regra; compras avulsas de produto, que não têm
-          // regra, pelo id — sempre dentro do mesmo usuário e evento
           OR: [
-            { roleRegistrationId: { in: roleRegistrationId } },
-            { id: { in: paymentIds } },
+            {
+              eventId,
+              // ingressos pela regra; compras avulsas de produto, que não têm
+              // regra, pelo id — sempre dentro do mesmo usuário e evento
+              OR: [
+                { roleRegistrationId: { in: roleRegistrationId } },
+                { id: { in: paymentIds } },
+              ],
+            },
+            // inscrição só com pagamento: a intenção, pelo id, deste evento
+            { intentEventId: eventId, id: { in: paymentIds } },
           ],
         },
         include: {
           checkouts: true,
           eventUserRole: { select: { role: true, discountPercent: true } },
+          intentRole: true,
           // diferença de troca: o nome do ingresso novo, para o item da cobrança
           differenceOf: {
             select: {
@@ -528,9 +568,35 @@ export class PaymentService {
         },
       });
 
-      if (!payments.length) {
+      if (!encontrados.length) {
         throw new NotFoundException('No registrations found for payment');
       }
+
+      /**
+       * Inscrição só com pagamento: não há "pagar depois". A tentativa que foi
+       * abandonada ou substituída (cancelada) não se paga mais — a pessoa se
+       * inscreve de novo, e a vaga é conferida outra vez.
+       */
+      if (
+        encontrados.some(
+          (p) => p.intentEventId && p.status !== PaymentStatus.WAITING,
+        )
+      ) {
+        throw new BadRequestException(
+          'Esta tentativa de inscrição não vale mais. Faça a inscrição de novo.',
+        );
+      }
+      // sem intenção (chave desligada) nada da inscrição só com pagamento roda
+      const temIntencao = encontrados.some((p) => p.intentEventId);
+
+      // a intenção ainda não tem inscrição: o ingresso dela é a regra pedida,
+      // e daqui para baixo ela é cobrada como qualquer ingresso (sem desconto)
+      const payments = encontrados.map((p) => ({
+        ...p,
+        eventUserRole:
+          p.eventUserRole ??
+          (p.intentRole ? { role: p.intentRole, discountPercent: null } : null),
+      }));
 
       // estornado é dinheiro devolvido: cobrar de novo seria vender outra vez
       // o que já voltou ao estoque, sem conferir nada
@@ -539,6 +605,15 @@ export class PaymentService {
           p.status !== PaymentStatus.PAID &&
           p.status !== PaymentStatus.REFUNDED,
       );
+
+      // A intenção é paga sozinha: se não couber, o estorno devolve a cobrança
+      // inteira no gateway, e um ingresso antigo pago junto ficaria "pago"
+      // com o dinheiro devolvido
+      if (temIntencao && aCobrar.some((p) => !p.intentEventId)) {
+        throw new BadRequestException(
+          'A inscrição nova é paga separada. Pague os outros itens em Minhas inscrições.',
+        );
+      }
 
       if (!aCobrar.length) {
         throw new BadRequestException(
@@ -742,7 +817,11 @@ export class PaymentService {
               data: { status: CheckoutStatus.INACTIVE },
             });
             await this.prisma.payment.updateMany({
-              where: { id: checkout.paymentId },
+              // a intenção: o pedido inteiro, como o webhook faz (o produto
+              // que foi junto não pode ficar aguardando para sempre)
+              where: temIntencao
+                ? { checkouts: { some: { referenceId: checkout.referenceId } } }
+                : { id: checkout.paymentId },
               data: {
                 status: statusConferido,
                 method: chargeMaisRecente.method,
@@ -752,6 +831,9 @@ export class PaymentService {
                 provider: checkout.provider,
               },
             });
+            if (temIntencao && statusConferido === PaymentStatus.PAID) {
+              await this.inscricaoPaga.concluir(checkout.referenceId);
+            }
             throw new BadRequestException(
               `Alguns itens possuem pagamentos em andamento. Por favor, atualize a página.`,
             );
@@ -867,6 +949,15 @@ export class PaymentService {
           message: 'Checkout already exists',
           link: reuseLink,
         };
+      }
+
+      // Inscrição só com pagamento: não se abre ordem para quem já não teria
+      // lugar (nada fica reservado). Aqui, e não antes: um checkout aberto e
+      // já pago foi conferido acima e virou inscrição (ou estorno)
+      if (temIntencao) {
+        await this.inscricaoPaga.conferirAntesDeCobrar(
+          aCobrar.map((p) => p.id),
+        );
       }
 
       // ---------- prepara dados para novo checkout ----------
@@ -1247,7 +1338,159 @@ export class PaymentService {
       manual,
       // para quem mandar o comprovante (vazio fora do Pix estático)
       comprovantePara,
+      /**
+       * Inscrição só com pagamento no Pix estático: o comprovante é anexado
+       * aqui, e é ele que confirma a inscrição. `receiptSent` depois de
+       * enviado (a tesouraria confere).
+       */
+      receiptRequired:
+        manual &&
+        !!checkout.payment.intentEventId &&
+        STATUS_DO_COMPROVANTE.includes(checkout.payment.status),
+      // só o da inscrição paga por comprovante, ainda em "ação necessária":
+      // o comprovante que a tesouraria anexa pelo painel não muda a tela
+      receiptSent:
+        manual &&
+        !checkout.payment.intentEventId &&
+        checkout.payment.reviewRequired &&
+        temComprovante(checkout.payment.payload),
+      // pagou, mas a vaga ou o estoque acabou: estornado, ou a organização
+      // devolve (ver `InscricaoPagaService.devolver`)
+      notIncluded:
+        !!checkout.payment.intentEventId &&
+        (checkout.payment.status === PaymentStatus.REFUNDED ||
+          (checkout.payment.status === PaymentStatus.PAID &&
+            checkout.payment.reviewRequired)),
     };
+  }
+
+  /**
+   * O comprovante do Pix estático na inscrição só com pagamento.
+   *
+   * Nenhum gateway sabe deste Pix, então é o comprovante que confirma: o
+   * pagamento vira pago, a intenção vira inscrição (se ainda houver vaga) e
+   * fica marcada para a tesouraria conferir — "pago – ação necessária".
+   * A leitura do comprovante (`triarComprovante`) roda depois, fora da
+   * resposta, e só ajuda a tesouraria a ordenar a conferência: não muda o
+   * status de nada.
+   */
+  async enviarComprovante(
+    eventId: string,
+    userId: string,
+    referenceId: string,
+    arquivo?: Express.Multer.File,
+  ) {
+    const checkout = await this.checkoutPix(eventId, userId, referenceId);
+
+    if (
+      !ehPixEstatico(checkout.checkoutId) ||
+      !checkout.payment.intentEventId
+    ) {
+      throw new BadRequestException('Este pagamento não recebe comprovante');
+    }
+    if (!STATUS_DO_COMPROVANTE.includes(checkout.payment.status)) {
+      throw new BadRequestException('Este pagamento já foi recebido');
+    }
+    if (!arquivo) throw new BadRequestException('Anexe o comprovante');
+    if (!ACCEPTED_RECEIPT_MIME_TYPES.includes(arquivo.mimetype)) {
+      throw new BadRequestException(
+        'O comprovante precisa ser PNG, JPG ou PDF',
+      );
+    }
+    if (arquivo.size > TAMANHO_MAXIMO_DO_COMPROVANTE) {
+      throw new BadRequestException('O comprovante pode ter até 10 MB');
+    }
+
+    // privado, como o da baixa manual: nome, banco e valor de quem pagou
+    const caminho = `events/${eventId}/payments/receipt-${
+      checkout.payment.id
+    }-${Date.now()}`;
+    await salvarNoBucket(caminho, arquivo.buffer, arquivo.mimetype);
+
+    const doPedido = {
+      checkouts: { some: { referenceId } },
+      intentEventId: { not: null },
+      status: { in: STATUS_DO_COMPROVANTE },
+    };
+    const pagamentos = await this.prisma.payment.findMany({
+      where: doPedido,
+      select: { id: true },
+    });
+    await this.prisma.$transaction([
+      this.prisma.payment.updateMany({
+        where: { ...doPedido, id: { in: pagamentos.map((p) => p.id) } },
+        data: {
+          status: PaymentStatus.PAID,
+          method: PaymentMethod.PIX,
+          // quem pagou declarou, com o comprovante: lançamento de fora
+          receivedFrom: PaymentReceived.EXTERNAL,
+          payload: {
+            comprovanteFilePath: caminho,
+            comprovanteFileType: arquivo.mimetype,
+          },
+        },
+      }),
+      this.prisma.paymentCheckout.updateMany({
+        where: { referenceId },
+        data: { status: CheckoutStatus.INACTIVE },
+      }),
+    ]);
+
+    await this.inscricaoPaga.concluir(referenceId);
+
+    // a leitura demora uns segundos e não decide nada: fora da resposta
+    this.anotarTriagem(
+      pagamentos.map((p) => p.id),
+      arquivo,
+      checkout,
+    ).catch((erro) =>
+      this.logger.error(
+        `Triagem do comprovante de ${referenceId} falhou: ${erro?.message}`,
+      ),
+    );
+
+    return this.pixDoCheckout(eventId, userId, referenceId);
+  }
+
+  /** O resultado da leitura do comprovante, no payload de cada pagamento */
+  private async anotarTriagem(
+    paymentIds: string[],
+    arquivo: Express.Multer.File,
+    checkout: {
+      pixCode: string | null;
+      chargedAmountCents: number | null;
+      createdAt: Date;
+    },
+  ) {
+    const triagem = await triarComprovante(arquivo.buffer, arquivo.mimetype, {
+      valorEmCentavos: checkout.chargedAmountCents,
+      geradoEm: checkout.createdAt,
+      codigoPix: checkout.pixCode,
+      // o mesmo código de transação em outro pagamento: comprovante reaproveitado
+      jaUsado: async (e2e) =>
+        (await this.prisma.payment.count({
+          where: {
+            id: { notIn: paymentIds },
+            payload: { path: ['triagem', 'e2e'], equals: e2e },
+          },
+        })) > 0,
+    });
+
+    for (const id of paymentIds) {
+      const atual = await this.prisma.payment.findUnique({
+        where: { id },
+        select: { payload: true },
+      });
+      await this.prisma.payment.update({
+        where: { id },
+        data: {
+          payload: {
+            ...((atual?.payload as Record<string, unknown>) ?? {}),
+            triagem,
+          } as unknown as Prisma.InputJsonValue,
+        },
+      });
+    }
   }
 
   /**
@@ -1267,12 +1510,33 @@ export class PaymentService {
   async conferirPix(eventId: string, userId: string, referenceId: string) {
     const checkout = await this.checkoutPix(eventId, userId, referenceId);
 
+    await this.perguntarAoGateway(eventId, { ...checkout, referenceId });
+
+    return this.pixDoCheckout(eventId, userId, referenceId);
+  }
+
+  /**
+   * Pergunta ao gateway se a cobrança foi paga e aplica pelo caminho do aviso.
+   * No máximo uma pergunta por cobrança a cada `intervalo` (ver
+   * `conferirPix`).
+   */
+  private async perguntarAoGateway(
+    eventId: string,
+    checkout: {
+      referenceId: string;
+      checkoutId: string;
+      configId: string | null;
+      provider: PaymentProvider;
+      payment: { status: PaymentStatus };
+    },
+    intervalo = INTERVALO_DA_CONFERENCIA,
+  ) {
     const agora = Date.now();
-    const ultima = ultimaConferenciaDoPix.get(referenceId) ?? 0;
-    const podePerguntar = agora - ultima >= INTERVALO_DA_CONFERENCIA;
+    const ultima = ultimaConferenciaDoPix.get(checkout.referenceId) ?? 0;
+    const podePerguntar = agora - ultima >= intervalo;
 
     if (podePerguntar && checkout.payment.status !== PaymentStatus.PAID) {
-      ultimaConferenciaDoPix.set(referenceId, agora);
+      ultimaConferenciaDoPix.set(checkout.referenceId, agora);
       // ponytail: memória do processo; com mais de uma instância do backend o
       // intervalo vale por instância — mover para o banco ou Redis aí
       if (ultimaConferenciaDoPix.size > 5000) ultimaConferenciaDoPix.clear();
@@ -1287,7 +1551,7 @@ export class PaymentService {
 
       try {
         const charges = await resolvido.gateway.listCharges(
-          referenceId,
+          checkout.referenceId,
           resolvido.context,
           checkout.checkoutId,
         );
@@ -1298,7 +1562,7 @@ export class PaymentService {
         // "aguardando" não é novidade: gravar seria só carimbar a cobrança
         if (recente.status !== PaymentStatus.WAITING) {
           await this.updatePaymentWebhook(
-            referenceId,
+            checkout.referenceId,
             recente.status,
             recente.method,
             recente.payload,
@@ -1316,8 +1580,70 @@ export class PaymentService {
         if (!(error instanceof GatewayResourceNotFoundError)) throw error;
       }
     }
+  }
 
-    return this.pixDoCheckout(eventId, userId, referenceId);
+  /**
+   * Inscrição só com pagamento, checkout aberto em outra aba: a tela da
+   * inscrição espera aqui até o pagamento se resolver. Pergunta ao gateway
+   * (o aviso dele pode não chegar, como em desenvolvimento) e diz em que pé
+   * está: aguardando, recusado (a pessoa ainda pode tentar outro cartão na
+   * aba do pagamento), confirmado, não coube (estornado ou a devolver) ou
+   * cancelado.
+   */
+  async acompanharPagamento(
+    eventId: string,
+    userId: string,
+    paymentId: string,
+  ) {
+    const ler = () =>
+      this.prisma.payment.findFirst({
+        where: {
+          id: paymentId,
+          userId,
+          OR: [{ eventId }, { intentEventId: eventId }],
+        },
+        select: {
+          status: true,
+          intentEventId: true,
+          reviewRequired: true,
+          checkouts: { orderBy: { createdAt: 'desc' }, take: 1 },
+        },
+      });
+
+    const antes = await ler();
+    if (!antes) throw new NotFoundException('Pagamento não encontrado');
+
+    const checkout = antes.checkouts[0];
+    if (
+      checkout &&
+      antes.intentEventId &&
+      AINDA_EM_ABERTO.includes(antes.status)
+    ) {
+      await this.perguntarAoGateway(
+        eventId,
+        { ...checkout, payment: { status: antes.status } },
+        INTERVALO_DO_ACOMPANHAMENTO,
+      );
+    }
+
+    const agora = (await ler()) ?? antes;
+    const naoCoube =
+      !!agora.intentEventId &&
+      (agora.status === PaymentStatus.REFUNDED ||
+        (agora.status === PaymentStatus.PAID && agora.reviewRequired));
+
+    return {
+      state: naoCoube
+        ? 'NOT_INCLUDED'
+        : agora.status === PaymentStatus.PAID && !agora.intentEventId
+        ? 'CONFIRMED'
+        : agora.status === PaymentStatus.CANCELED
+        ? 'CANCELED'
+        : agora.status === PaymentStatus.DECLINED
+        ? 'DECLINED'
+        : 'WAITING',
+      refunded: agora.status === PaymentStatus.REFUNDED,
+    };
   }
 
   private async checkoutPix(
@@ -1329,9 +1655,20 @@ export class PaymentService {
       where: {
         referenceId,
         pixCode: { not: null },
-        payment: { userId, eventId },
+        // a intenção (inscrição só com pagamento) ainda não tem evento
+        payment: { userId, OR: [{ eventId }, { intentEventId: eventId }] },
       },
-      include: { payment: { select: { status: true } } },
+      include: {
+        payment: {
+          select: {
+            id: true,
+            status: true,
+            intentEventId: true,
+            reviewRequired: true,
+            payload: true,
+          },
+        },
+      },
     });
 
     if (!checkout) throw new NotFoundException('Pagamento Pix não encontrado');
@@ -1425,6 +1762,7 @@ export class PaymentService {
         return { message: 'Webhook de pagamento atualizado com sucesso' };
       }
 
+      let temIntencao = false;
       await this.prisma.$transaction(
         async (tx) => {
           const paymentCheckout = await tx.paymentCheckout.findMany({
@@ -1434,6 +1772,9 @@ export class PaymentService {
           if (!paymentCheckout || paymentCheckout.length === 0) {
             throw new NotFoundException('Payment not found');
           }
+          // antes da idempotência: o reenvio do "pago" também conclui a
+          // intenção que tenha ficado no meio
+          temIntencao = paymentCheckout.some((pc) => pc.payment.intentEventId);
           if (paymentCheckout[0].payment.status === PaymentStatus.PAID) {
             return; // idempotência
           }
@@ -1451,6 +1792,19 @@ export class PaymentService {
               paymentCheckout[0].provider,
             ),
           );
+
+          // inscrição só com pagamento: a tentativa trocada por uma nova só
+          // volta se foi paga; outro aviso não a ressuscita. A estornada por
+          // não caber é final: um "pago" atrasado a devolveria a PAID e
+          // `concluir` estornaria de novo
+          if (
+            temIntencao &&
+            (paymentCheckout[0].payment.status === PaymentStatus.REFUNDED ||
+              (paymentCheckout[0].payment.status === PaymentStatus.CANCELED &&
+                statusConferido !== PaymentStatus.PAID))
+          ) {
+            return;
+          }
 
           // marcar como recebido
           //
@@ -1500,6 +1854,11 @@ export class PaymentService {
           maxWait: 10000, // tempo máximo esperando conexão
         },
       );
+      // inscrição só com pagamento: o dinheiro entrou, a intenção vira
+      // inscrição (ou estorno)
+      if (temIntencao && status === PaymentStatus.PAID) {
+        await this.inscricaoPaga.concluir(referenceId);
+      }
       return { message: 'Webhook de pagamento atualizado com sucesso' };
     } catch (error) {
       this.logger.error(
@@ -2093,6 +2452,8 @@ export class PaymentService {
       where: {
         userId,
         ...(eventId && { eventId }),
+        // a intenção (inscrição só com pagamento) ainda não é do evento
+        intentEventId: null,
       },
       include: {
         checkouts: true,
@@ -2127,6 +2488,8 @@ export class PaymentService {
       where: { id: paymentId },
       data: {
         status: PaymentStatus.REFUNDED,
+        // o estorno manual da inscrição paga que não coube: feito, sai da fila
+        reviewRequired: false,
       },
     });
   }

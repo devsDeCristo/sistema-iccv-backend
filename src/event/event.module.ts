@@ -5,6 +5,7 @@ import { TesoureirosController } from './tesoureiros.controller';
 import { EventoPublicoController } from './evento-publico.controller';
 import { GatewaysModule } from 'src/gateways/gateways.module';
 import { MailModule } from 'src/mail/mail.module';
+import { InscricaoPagaService } from './inscricao-paga.service';
 
 @Module({
   imports: [MailModule, GatewaysModule],
@@ -13,7 +14,7 @@ import { MailModule } from 'src/mail/mail.module';
     TesoureirosController,
     EventoPublicoController,
   ],
-  providers: [EventService],
-  exports: [EventService],
+  providers: [EventService, InscricaoPagaService],
+  exports: [EventService, InscricaoPagaService],
 })
 export class EventModule {}

@@ -254,6 +254,18 @@ export class EventService {
       );
     }
 
+    /**
+     * Inscrição só com pagamento: quem se inscreve sozinho, pela página do
+     * evento, numa igreja que exige e cobra online, não ganha a vaga agora —
+     * ganha a cobrança (ver `docs/inscricao-so-com-pagamento.md`). O painel,
+     * a lista de espera e a troca de grupo chegam aqui sem ser a própria
+     * pessoa, ou com `tx`, e seguem como sempre.
+     */
+    const intencao =
+      !tx &&
+      options?.requesterId === userId &&
+      (await this.registry.igrejaExigePagamentoNaHoraDoEvento(eventId));
+
     try {
       const result = tx
         ? await this._registerUserInEventTx(
@@ -273,6 +285,7 @@ export class EventService {
                 registrationRoleIds,
                 aceitouTermo,
                 respeitarJanela,
+                { intencao },
               ),
             { isolationLevel: 'Serializable', maxWait: 10000, timeout: 30000 },
           );
@@ -284,11 +297,17 @@ export class EventService {
         return result.results;
       }
       if (options?.semEmail) return result.results;
+      // a inscrição que espera o pagamento ainda não existe: o e-mail dela sai
+      // na confirmação (`InscricaoPagaService`)
+      const tickets = result.results.filter(
+        (r) => r.type !== 'PENDING_PAYMENT',
+      );
+      if (!tickets.length) return result.results;
       // fire-and-forget: falha de e-mail não deve derrubar o processo
       this.sendEmailConfirmation({
         user: result.user,
         event: result.event,
-        tickets: result.results,
+        tickets,
       }).catch((error) =>
         this.logger.error(
           `Falha ao enviar e-mail de confirmação (user=${userId}, event=${eventId})`,
@@ -356,6 +375,12 @@ export class EventService {
 
     const pedido = montarPedido(body.items);
 
+    // inscrição só com pagamento: a compra da própria pessoa só nasce paga
+    // (ver `registerUserInEvent`); a feita pelo painel segue como sempre
+    const intencao =
+      !porOutraPessoa &&
+      (await this.registry.igrejaExigePagamentoNaHoraDoEvento(eventId));
+
     try {
       // Serializable pelo mesmo motivo da inscrição: duas pessoas levando a
       // última camisa P ao mesmo tempo leriam as duas "resta 1"
@@ -368,6 +393,7 @@ export class EventService {
             pedido,
             body.attachToRegistration ?? false,
             porOutraPessoa,
+            intencao,
           ),
         { isolationLevel: 'Serializable', maxWait: 10000, timeout: 30000 },
       );
@@ -394,8 +420,17 @@ export class EventService {
     pedido: Map<string, number>,
     juntoDaInscricao: boolean,
     porOutraPessoa: boolean,
+    /** inscrição só com pagamento: a compra vira cobrança, sem reservar estoque */
+    intencao = false,
   ) {
     const variantIds = [...pedido.keys()];
+
+    // o ingresso que ainda espera o pagamento recebe os produtos da oferta da
+    // inscrição: é o mesmo pedido, e conta como inscrição para a loja
+    const ingressoPendente =
+      intencao && juntoDaInscricao
+        ? await this.ingressoPendenteQueAceitaProdutos(tx, userId, eventId)
+        : null;
 
     const [variantes, inscricoesConfirmadas, evento] = await Promise.all([
       tx.eventProductVariant.findMany({
@@ -416,7 +451,7 @@ export class EventService {
 
     if (
       !podeComprarNaLoja(
-        inscricoesConfirmadas > 0,
+        inscricoesConfirmadas > 0 || !!ingressoPendente,
         evento?.data,
         porOutraPessoa,
       )
@@ -454,20 +489,72 @@ export class EventService {
      * pública, qualquer conta nova levaria o brinde inteiro — e sem estoque
      * definido, sem fim. Gratuito é de quem tem inscrição.
      */
-    if (totalEmCentavos === 0 && !inscricoesConfirmadas) {
+    if (totalEmCentavos === 0 && !inscricoesConfirmadas && !ingressoPendente) {
       throw new ForbiddenException(
         'Produtos gratuitos são exclusivos para quem tem inscrição confirmada',
       );
     }
 
-    const ingresso = juntoDaInscricao
-      ? await this.ingressoQueAceitaProdutos(tx, userId, eventId)
-      : null;
+    // com a inscrição só com pagamento, produto pago não entra num ingresso já
+    // confirmado (ele voltaria a "pagar depois"): vira compra própria, paga já
+    const ingresso =
+      ingressoPendente || (intencao && totalEmCentavos > 0)
+        ? null
+        : juntoDaInscricao
+        ? await this.ingressoQueAceitaProdutos(tx, userId, eventId)
+        : null;
 
     let pagamento: { id: string; roleRegistrationId: string | null };
     let valor: number;
 
-    if (ingresso) {
+    if (ingressoPendente) {
+      valor =
+        (Math.round(ingressoPendente.amount * 100) + totalEmCentavos) / 100;
+
+      pagamento = await tx.payment.update({
+        where: { id: ingressoPendente.id },
+        data: { amount: valor },
+        select: { id: true, roleRegistrationId: true },
+      });
+    } else if (intencao && totalEmCentavos > 0) {
+      valor = totalEmCentavos / 100;
+
+      // compra avulsa que só nasce paga: a tentativa anterior sem pagar sai,
+      // como na inscrição
+      await tx.paymentCheckout.updateMany({
+        where: {
+          status: CheckoutStatus.ACTIVE,
+          payment: {
+            userId,
+            intentEventId: eventId,
+            intentRoleId: null,
+            status: PaymentStatus.WAITING,
+          },
+        },
+        data: { status: CheckoutStatus.INACTIVE },
+      });
+      await tx.payment.updateMany({
+        where: {
+          userId,
+          intentEventId: eventId,
+          intentRoleId: null,
+          status: PaymentStatus.WAITING,
+        },
+        data: { status: PaymentStatus.CANCELED },
+      });
+
+      pagamento = await tx.payment.create({
+        data: {
+          userId,
+          intentEventId: eventId,
+          amount: valor,
+          status: PaymentStatus.WAITING,
+          method: PaymentMethod.OTHER,
+          receivedFrom: PaymentReceived.PENDING,
+        },
+        select: { id: true, roleRegistrationId: true },
+      });
+    } else if (ingresso) {
       valor = (Math.round(ingresso.amount * 100) + totalEmCentavos) / 100;
 
       pagamento = await tx.payment.update({
@@ -525,7 +612,9 @@ export class EventService {
       paymentId: pagamento.id,
       roleRegistrationId: pagamento.roleRegistrationId,
       /** verdadeiro quando virou um pagamento próprio, sem ingresso */
-      separatePayment: !ingresso,
+      separatePayment: !ingresso && !ingressoPendente,
+      /** inscrição só com pagamento: a compra só vale depois de paga */
+      pendingPayment: intencao && totalEmCentavos > 0,
       productsTotal: totalEmCentavos / 100,
       amount: valor,
     };
@@ -563,6 +652,30 @@ export class EventService {
     });
 
     return ingressos[0] ?? null;
+  }
+
+  /**
+   * O ingresso que ainda espera o pagamento (inscrição só com pagamento) e
+   * pode receber os produtos da oferta: o mais recente, sem cobrança aberta e
+   * sem produto dentro — as mesmas regras de `ingressoQueAceitaProdutos`.
+   */
+  private async ingressoPendenteQueAceitaProdutos(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    eventId: string,
+  ) {
+    return tx.payment.findFirst({
+      where: {
+        userId,
+        intentEventId: eventId,
+        intentRoleId: { not: null },
+        status: PaymentStatus.WAITING,
+        productItems: { none: {} },
+        checkouts: { none: { status: CheckoutStatus.ACTIVE } },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, amount: true },
+    });
   }
 
   /**
@@ -622,7 +735,8 @@ export class EventService {
     ];
   }
 
-  private async _registerUserInEventTx(
+  /** Também usada por `InscricaoPagaService`, na confirmação da inscrição paga */
+  async _registerUserInEventTx(
     tx: PrismaService | Prisma.TransactionClient,
     userId: string,
     eventId: string,
@@ -631,6 +745,21 @@ export class EventService {
     aceitouTermo = false,
     /** grupo fechado recusa a inscrição; ver `registerUserInEvent` */
     respeitarJanela = false,
+    /**
+     * Inscrição só com pagamento (`docs/inscricao-so-com-pagamento.md`).
+     * Sem nada aqui, a inscrição é a de sempre.
+     *
+     * - `intencao`: o ingresso pago vira só a cobrança, sem vaga;
+     * - `pagamentos`: a confirmação dessa cobrança — a regra ganha a
+     *   inscrição e o pagamento já pago (regra → id), em vez de um novo;
+     * - `semEspera`: grupo cheio recusa, em vez de pôr na lista de espera
+     *   (quem já pagou não espera: recebe o estorno).
+     */
+    opcoes: {
+      intencao?: boolean;
+      pagamentos?: Map<string, string>;
+      semEspera?: boolean;
+    } = {},
   ) {
     //-------------------------- verificações iniciais --------------------------//
     // 1️⃣ Verifica usuário e evento (em paralelo)
@@ -769,9 +898,31 @@ export class EventService {
 
     const results: {
       roleId: string;
-      type: 'WAITLIST' | 'REGISTERED';
+      type: 'WAITLIST' | 'REGISTERED' | 'PENDING_PAYMENT';
       data: unknown;
     }[] = [];
+
+    // Uma tentativa nova substitui as que ficaram sem pagar: elas não valem
+    // mais, e o link delas sai do ar daqui (no gateway ele vence sozinho). Se
+    // um pagamento delas ainda chegar, a confirmação trata como qualquer
+    // outro: inscreve se houver vaga, devolve se não.
+    if (opcoes.intencao) {
+      // só as de ingresso: a compra avulsa de produto segue valendo
+      const anteriores = {
+        userId,
+        intentEventId: eventId,
+        intentRoleId: { not: null },
+        status: PaymentStatus.WAITING,
+      };
+      await tx.paymentCheckout.updateMany({
+        where: { status: CheckoutStatus.ACTIVE, payment: anteriores },
+        data: { status: CheckoutStatus.INACTIVE },
+      });
+      await tx.payment.updateMany({
+        where: anteriores,
+        data: { status: PaymentStatus.CANCELED },
+      });
+    }
 
     // contagem de vagas de todos os grupos antes do loop
     // (regra 3 garante 1 role por grupo, então a contagem não muda a cada iteração)
@@ -793,6 +944,11 @@ export class EventService {
       const count = countByGroupId.get(role.groupId) ?? 0;
 
       if (role.group.capacity !== null && count >= role.group.capacity) {
+        if (opcoes.semEspera) {
+          throw new BadRequestException(
+            `As vagas de ${role.group.name} acabaram`,
+          );
+        }
         // caso esteja cheio, coloca na waitlist
 
         const waitlist = await tx.waitlist.create({
@@ -806,6 +962,31 @@ export class EventService {
         results.push({ roleId: role.id, type: 'WAITLIST', data: waitlist });
         continue;
       }
+      // Inscrição só com pagamento: o ingresso pago vira a cobrança, e a vaga
+      // fica livre até o dinheiro entrar. `eventId` nulo deixa a cobrança
+      // fora de toda lista e total do evento (ver `Payment.intentEventId`).
+      if (opcoes.intencao && role.price > 0) {
+        const pagamento = await tx.payment.create({
+          data: {
+            userId,
+            intentEventId: eventId,
+            intentRoleId: role.id,
+            intentTermsAccepted: aceitouTermo,
+            amount: role.price,
+            status: PaymentStatus.WAITING,
+            method: PaymentMethod.OTHER,
+            receivedFrom: PaymentReceived.PENDING,
+          },
+          select: { id: true },
+        });
+        results.push({
+          roleId: role.id,
+          type: 'PENDING_PAYMENT',
+          data: { paymentId: pagamento.id },
+        });
+        continue;
+      }
+
       //verifica se ja esta registrado no grupo
 
       //caso tenha vaga, registra no evento e cria um role de inscrição */
@@ -836,17 +1017,32 @@ export class EventService {
        * registros de criação — o nascimento do débito, que é o começo da
        * história do dinheiro, era o único momento invisível.
        */
-      await tx.payment.create({
-        data: {
-          userId,
-          eventId,
-          roleRegistrationId: role.id,
-          amount: role.price,
-          status: role.price > 0 ? PaymentStatus.WAITING : PaymentStatus.PAID,
-          method: role.price > 0 ? PaymentMethod.OTHER : PaymentMethod.CASH,
-          receivedFrom: PaymentReceived.PENDING,
-        },
-      });
+      const jaPago = opcoes.pagamentos?.get(role.id);
+      if (jaPago) {
+        // a confirmação: o pagamento que nasceu como intenção vira o da
+        // inscrição, e daqui em diante é um pagamento como outro qualquer
+        await tx.payment.update({
+          where: { id: jaPago },
+          data: {
+            eventId,
+            roleRegistrationId: role.id,
+            intentEventId: null,
+            intentRoleId: null,
+          },
+        });
+      } else {
+        await tx.payment.create({
+          data: {
+            userId,
+            eventId,
+            roleRegistrationId: role.id,
+            amount: role.price,
+            status: role.price > 0 ? PaymentStatus.WAITING : PaymentStatus.PAID,
+            method: role.price > 0 ? PaymentMethod.OTHER : PaymentMethod.CASH,
+            receivedFrom: PaymentReceived.PENDING,
+          },
+        });
+      }
 
       results.push({ roleId: role.id, type: 'REGISTERED', data: registration });
     }
@@ -1033,7 +1229,7 @@ export class EventService {
       </table>`;
   }
 
-  private async sendEmailConfirmation({
+  async sendEmailConfirmation({
     user,
     event,
     tickets = [],
@@ -1803,7 +1999,7 @@ export class EventService {
    * cancelar, estornar ou remover a inscrição devolve a unidade sem que algum
    * caminho do código precise lembrar de devolver.
    */
-  private async vendidosPorVariante(
+  async vendidosPorVariante(
     eventId: string,
     tx: PrismaService | Prisma.TransactionClient = this.prisma,
     variantIds?: string[],
@@ -1813,7 +2009,11 @@ export class EventService {
       where: {
         variant: { product: { eventId } },
         ...(variantIds && { variantId: { in: variantIds } }),
-        payment: { status: { notIn: STATUS_QUE_LIBERAM_ESTOQUE } },
+        // a intenção (inscrição só com pagamento) não reserva: só o pago conta
+        payment: {
+          status: { notIn: STATUS_QUE_LIBERAM_ESTOQUE },
+          intentEventId: null,
+        },
       },
       _sum: { quantity: true },
     });
@@ -3037,6 +3237,11 @@ export class EventService {
           // a taxa de serviço repassada ao inscrito, para a inscrição e a loja
           // mostrarem junto do valor; nula sem repasse
           serviceFee: await this.registry.taxasDeServicoDaIgreja(event.churchId),
+          // inscrição só com pagamento valendo agora: a tela leva direto ao
+          // pagamento, sem "pagar depois"
+          paymentRequired: await this.registry.igrejaExigePagamentoNaHora(
+            event.churchId,
+          ),
         },
       };
 
@@ -3663,7 +3868,7 @@ export class EventService {
       }),
       this.prisma.eventOnUsersRolesRegistration.findFirst({
         where: { userId: idUser, eventId: idEvent, roleRegistrationId },
-        select: { userId: true },
+        select: { userId: true, role: { select: { groupId: true } } },
       }),
     ]);
 
@@ -3675,6 +3880,47 @@ export class EventService {
     }
     if (!registrationExists) {
       throw new NotFoundException('Registration does not exist!');
+    }
+
+    /**
+     * Remove do grupo da regra, não do evento: inscrita em outros grupos, a
+     * pessoa continua neles, com quarto, ônibus, equipe e check-in. Só o
+     * ingresso deste grupo sai, com o pagamento dele. Sendo o último grupo,
+     * não sobra inscrição: aí sai do evento inteiro, como antes.
+     */
+    const grupoId = registrationExists.role?.groupId;
+    const doGrupo = grupoId
+      ? { role: { groupId: grupoId } }
+      : { roleRegistrationId };
+    const emOutrosGrupos = await this.prisma.eventOnUsersRolesRegistration.count(
+      { where: { userId: idUser, eventId: idEvent, NOT: doGrupo } },
+    );
+
+    if (emOutrosGrupos > 0) {
+      const deleted = await this.prisma.$transaction(async (tx) => {
+        const regras = await tx.eventOnUsersRolesRegistration.findMany({
+          where: { userId: idUser, eventId: idEvent, ...doGrupo },
+          select: { roleRegistrationId: true },
+        });
+        const dosIngressos = {
+          userId: idUser,
+          eventId: idEvent,
+          roleRegistrationId: { in: regras.map((r) => r.roleRegistrationId) },
+        };
+        const paymentCheckouts = await tx.paymentCheckout.deleteMany({
+          where: { payment: dosIngressos },
+        });
+        const payments = await tx.payment.deleteMany({ where: dosIngressos });
+        const registrations = await tx.eventOnUsersRolesRegistration.deleteMany(
+          { where: dosIngressos },
+        );
+        return {
+          paymentCheckouts: paymentCheckouts.count,
+          payments: payments.count,
+          registrations: registrations.count,
+        };
+      });
+      return { message: 'User removed from group successfully', deleted };
     }
 
     const deleted = await this.prisma.$transaction(

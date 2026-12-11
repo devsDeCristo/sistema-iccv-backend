@@ -60,6 +60,14 @@ model Church {
   /// campo não tirar a cobrança de quem já cobra.
   modulePayment Boolean @default(true)
 
+  /// Inscrição só com pagamento (Configurações › Pagamentos, pelo admin da
+  /// igreja). Ligada — e só enquanto a igreja cobra online —, quem se inscreve
+  /// pela página do evento paga na hora: a inscrição e a compra de produto só
+  /// nascem com o pagamento confirmado, e nada reserva vaga nem estoque antes
+  /// disso. O painel, a lista de espera e a troca de grupo seguem como sempre,
+  /// com pagamento depois. Ver `docs/inscricao-so-com-pagamento.md`.
+  paymentRequired Boolean @default(false)
+
   /// Quem responde pela igreja. É o nome que assina o e-mail de confirmação
   /// dos eventos dela — a assinatura era uma só, fixa no template, e saía com
   /// o pastor de uma igreja no e-mail de todas as outras.
@@ -689,6 +697,8 @@ model RolesRegistration {
   EventOnUsers EventOnUsersRolesRegistration[]
   group        GroupRoles                      @relation(fields: [groupId], references: [id], onDelete: Cascade)
   Waitlist     Waitlist[]
+  /// Pagamentos de inscrição ainda não confirmada (`Payment.intentRoleId`)
+  intentPayments Payment[] @relation("IntencaoDeInscricao")
 
   @@index([groupId])
   @@map("roles_registration_types")
@@ -745,8 +755,28 @@ model Payment {
   differenceOf   Payment?  @relation("DiferencaDoIngresso", fields: [differenceOfId], references: [id], onDelete: Cascade)
   differences    Payment[] @relation("DiferencaDoIngresso")
 
+  /// Intenção de inscrição ou de compra (igreja com `paymentRequired`): o
+  /// pagamento nasceu antes da inscrição, que só é criada quando o gateway
+  /// confirma. Enquanto é intenção, `eventId` fica nulo e o evento mora aqui —
+  /// é isso que a deixa fora de toda lista, total e estoque do evento sem
+  /// filtro novo em cada consulta. Na confirmação o evento passa para
+  /// `eventId`, a regra para `roleRegistrationId`, e os dois campos de
+  /// intenção voltam a nulo: dali em diante é um pagamento como outro qualquer.
+  intentEventId       String?
+  /// O ingresso pedido; nulo na compra só de produto
+  intentRoleId        String?
+  intentRole          RolesRegistration? @relation("IntencaoDeInscricao", fields: [intentRoleId], references: [id], onDelete: SetNull)
+  /// O termo do evento foi aceito no pedido: vira `termsAcceptedAt` na confirmação
+  intentTermsAccepted Boolean            @default(false)
+  /// Precisa de alguém da tesouraria. Num pagamento confirmado é o "pago –
+  /// ação necessária" (Pix estático, pago por comprovante, sem gateway que
+  /// confirme); numa intenção paga é o estorno manual (a vaga acabou e o
+  /// gateway não devolve sozinho).
+  reviewRequired      Boolean            @default(false)
+
   @@unique([userId, eventId, roleRegistrationId])
   @@index([eventId])
+  @@index([intentEventId])
   @@index([differenceOfId])
   @@map("payments")
 }

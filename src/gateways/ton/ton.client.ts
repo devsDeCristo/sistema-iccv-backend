@@ -109,6 +109,21 @@ export class TonClient {
     }
   }
 
+  /** Na Pagar.me v5, cancelar uma cobrança paga é estorná-la inteira */
+  async refundCharge(
+    chargeId: string,
+    cred: TonCredenciais,
+    mode: PaymentProviderMode,
+  ) {
+    try {
+      await this.http(cred, mode).delete(`/charges/${chargeId}`, {
+        headers: { 'Idempotency-Key': `estorno-${chargeId}` },
+      });
+    } catch (err: any) {
+      falhaDoGateway(this.logger, 'Ton', 'estornar cobrança', err);
+    }
+  }
+
   /** Uma listagem mínima só para saber se a chave é aceita */
   async ping(cred: TonCredenciais, mode: PaymentProviderMode) {
     const { data } = await this.http(cred, mode).get('/orders', {

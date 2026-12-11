@@ -77,7 +77,7 @@ export class PaymentProviderService {
     const [igreja, configs] = await Promise.all([
       this.prisma.church.findUnique({
         where: { id: churchId },
-        select: SELECT_MODULOS,
+        select: { ...SELECT_MODULOS, paymentRequired: true },
       }),
       this.prisma.paymentProviderConfig.findMany({ where: { churchId } }),
     ]);
@@ -108,6 +108,8 @@ export class PaymentProviderService {
       // as duas metades, para a tela dizer qual falta
       eventosNoPlano: modulosDa(igreja).includes(ChurchModule.EVENTS),
       cobrancaLigada: igreja?.modulePayment !== false,
+      // inscrição só com pagamento (vale só com a cobrança online valendo)
+      paymentRequired: igreja?.paymentRequired ?? false,
       integracoes,
     };
   }
@@ -131,6 +133,26 @@ export class PaymentProviderService {
       message: igreja.modulePayment
         ? `Cobrança online ligada para ${igreja.name}.`
         : `Cobrança online desligada para ${igreja.name}.`,
+    };
+  }
+
+  /**
+   * Inscrição só com pagamento. Desligar não mexe em nada que já existe: a
+   * tentativa em andamento ainda conclui (ou é estornada) quando o gateway
+   * avisar, e a página do evento volta ao "pagar depois" de sempre.
+   */
+  async definirPagamentoNaHora(churchId: string, ativo: boolean) {
+    const igreja = await this.prisma.church.update({
+      where: { id: churchId },
+      data: { paymentRequired: ativo },
+      select: { name: true, paymentRequired: true },
+    });
+
+    return {
+      paymentRequired: igreja.paymentRequired,
+      message: igreja.paymentRequired
+        ? `Inscrição só com pagamento ligada para ${igreja.name}.`
+        : `Inscrição só com pagamento desligada para ${igreja.name}.`,
     };
   }
 

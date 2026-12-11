@@ -142,6 +142,27 @@ export class PagbankClient {
   }
 
   /**
+   * Estorno de cobrança paga: o PagBank chama de "cancelar" e pede o valor.
+   * A chave de idempotência segura a segunda chamada.
+   */
+  async refundCharge(
+    chargeId: string,
+    valorEmCentavos: number,
+    cred: PagbankCredenciais,
+    mode: PaymentProviderMode,
+  ) {
+    try {
+      await this.http(cred, mode).post(
+        `/charges/${chargeId}/cancel`,
+        { amount: { value: valorEmCentavos } },
+        { headers: { 'x-idempotency-key': `estorno-${chargeId}` } },
+      );
+    } catch (err: any) {
+      falhaDoGateway(this.logger, 'PagBank', 'estornar cobrança', err);
+    }
+  }
+
+  /**
    * Chamada barata só para dizer se o token é aceito.
    *
    * Uma consulta de cobrança com referência inexistente serve: o token errado

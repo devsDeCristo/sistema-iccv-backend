@@ -28,6 +28,7 @@ valem nele, as rotas e onde está no código. Serve de contexto para quem
 | Quadrante | `src/quadrante` | [quadrante.md](quadrante.md) |
 | **Pagamentos** | | |
 | Pagamentos | `src/payment`, `src/gateways` | [pagamentos.md](pagamentos.md) |
+| Inscrição só com pagamento | `src/event/inscricao-paga.service.ts` | [inscricao-so-com-pagamento.md](inscricao-so-com-pagamento.md) |
 | PagBank | `src/gateways/pagbank` | [pagbank.md](pagbank.md) |
 | Mercado Pago | `src/gateways/mercadopago` | [mercadopago.md](mercadopago.md) |
 | **Tesouraria** | | |

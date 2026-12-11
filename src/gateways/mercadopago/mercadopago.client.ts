@@ -153,6 +153,32 @@ export class MercadoPagoClient {
     }
   }
 
+  /** Estorno total: corpo vazio devolve tudo. A chave segura o repetido. */
+  async refundPayment(paymentId: string, cred: MercadoPagoCredenciais) {
+    try {
+      await this.http(cred).post(
+        `/v1/payments/${paymentId}/refunds`,
+        {},
+        {
+          headers: { 'X-Idempotency-Key': `estorno-${paymentId}` },
+        },
+      );
+    } catch (err: any) {
+      falhaDoGateway(this.logger, 'Mercado Pago', 'estornar pagamento', err);
+    }
+  }
+
+  /** Estorno total de uma order (o Pix na nossa tela) */
+  async refundOrder(orderId: string, cred: MercadoPagoCredenciais) {
+    try {
+      await this.http(cred).post(`/v1/orders/${orderId}/refund`, undefined, {
+        headers: { 'X-Idempotency-Key': `estorno-${orderId}` },
+      });
+    } catch (err: any) {
+      falhaDoGateway(this.logger, 'Mercado Pago', 'estornar order', err);
+    }
+  }
+
   /** Quem é o dono deste access token */
   async me(cred: MercadoPagoCredenciais) {
     const { data } = await this.http(cred).get('/users/me');

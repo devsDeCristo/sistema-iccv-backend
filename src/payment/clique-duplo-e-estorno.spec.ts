@@ -67,7 +67,11 @@ describe('createCheckout — clique duplo', () => {
       $transaction: async (fn: any) => fn(tx),
     };
     const registry = { paraIgreja: async () => casa(gateway) };
-    const service = new PaymentService(prisma as any, registry as any);
+    const service = new PaymentService(
+      prisma as any,
+      registry as any,
+      {} as any,
+    );
 
     const resposta = await service.createCheckout({
       userId: 'u-1',
@@ -122,7 +126,11 @@ describe('retorno do gateway — estorno de pagamento pago', () => {
       $transaction: jest.fn(),
     };
     const registry = { porConfigId: async () => casa({ listCharges }) };
-    const service = new PaymentService(prisma as any, registry as any);
+    const service = new PaymentService(
+      prisma as any,
+      registry as any,
+      {} as any,
+    );
     return { service, prisma, listCharges };
   };
 
@@ -162,5 +170,55 @@ describe('retorno do gateway — estorno de pagamento pago', () => {
     );
 
     expect(prisma.payment.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Inscrição só com pagamento: a intenção estornada por não caber é final. Um
+ * "pago" atrasado do gateway a devolvia a PAID, e a conclusão estornava de
+ * novo — o dinheiro saía duas vezes.
+ */
+describe('retorno do gateway — intenção estornada por não caber', () => {
+  it('um "pago" atrasado não a ressuscita nem estorna de novo', async () => {
+    const tx = {
+      paymentCheckout: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            paymentId: 'p-1',
+            referenceId: 'ref-1',
+            chargedAmountCents: 5000,
+            provider: PaymentProvider.PAGBANK,
+            payment: {
+              status: PaymentStatus.REFUNDED,
+              intentEventId: 'ev-1',
+            },
+          },
+        ]),
+        updateMany: jest.fn(),
+      },
+      payment: {
+        findMany: jest.fn().mockResolvedValue([{ amount: 50 }]),
+        updateMany: jest.fn(),
+      },
+    };
+    const prisma = { $transaction: async (fn: any) => fn(tx) };
+    const inscricaoPaga = { concluir: jest.fn() };
+    const service = new PaymentService(
+      prisma as any,
+      {} as any,
+      inscricaoPaga as any,
+    );
+
+    await service.updatePaymentWebhook(
+      'ref-1',
+      PaymentStatus.PAID,
+      PaymentMethod.PIX,
+      {},
+      undefined,
+      5000,
+    );
+
+    // continua REFUNDED: `concluir` só age sobre intenção paga, e não acha nada
+    expect(tx.payment.updateMany).not.toHaveBeenCalled();
   });
 });

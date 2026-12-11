@@ -273,3 +273,20 @@ export function repararBrCode(codigo: string): string {
   }
   return codigo;
 }
+
+/**
+ * O nome do recebedor (59) e o identificador (62/05) de um código Pix — o que
+ * a triagem do comprovante procura no texto lido. Nulos quando o código não
+ * fecha.
+ */
+export function recebedorEIdentificador(codigo?: string | null): {
+  recebedor: string | null;
+  identificador: string | null;
+} {
+  const campos = codigo ? lerCampos(codigo) : null;
+  const adicionais = lerCampos(campos?.get('62') ?? '');
+  return {
+    recebedor: campos?.get('59') ?? null,
+    identificador: adicionais?.get('05') ?? null,
+  };
+}

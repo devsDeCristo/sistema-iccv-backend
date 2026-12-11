@@ -299,6 +299,25 @@ export class TonGateway implements PaymentGateway {
     await this.client.cancelOrder(checkoutId, this.cred(ctx), ctx.mode);
   }
 
+  /** Cada cobrança paga dos pedidos com a nossa referência volta inteira */
+  async refund(referenceId: string, ctx: GatewayContext): Promise<void> {
+    const pedidos = await this.client.findOrdersByCode(
+      referenceId,
+      this.cred(ctx),
+      ctx.mode,
+    );
+    const pagas = pedidos
+      .flatMap((pedido: any) => pedido?.charges ?? [])
+      .filter((cobranca: any) => cobranca?.status === 'paid');
+    if (!pagas.length) {
+      throw new GatewayResourceNotFoundError('Ton', referenceId);
+    }
+
+    for (const cobranca of pagas) {
+      await this.client.refundCharge(cobranca.id, this.cred(ctx), ctx.mode);
+    }
+  }
+
   /**
    * `X-Hub-Signature-256: sha256=<hmac>` sobre o corpo cru.
    *

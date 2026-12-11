@@ -61,7 +61,7 @@ describe('Desconto em percentual', () => {
       },
       $transaction: (fn: any) => fn(tx),
     };
-    const service = new PaymentService(prisma as any, {} as any);
+    const service = new PaymentService(prisma as any, {} as any, {} as any);
     // cancelado pula a reativação do estoque, que não é o assunto aqui
     const salvar = (discountPercent?: number) =>
       service.updatePaymentStatus('p-1', {
@@ -197,7 +197,11 @@ describe('Desconto de 100%: nada vai ao gateway', () => {
       paraIgreja: async () => casa,
       porConfigId: async () => casa,
     };
-    const service = new PaymentService(prisma as any, registry as any);
+    const service = new PaymentService(
+      prisma as any,
+      registry as any,
+      {} as any,
+    );
     const pagar = () =>
       service.createCheckout({
         userId: 'u-1',

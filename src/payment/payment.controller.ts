@@ -37,6 +37,8 @@ import {
 import { UpdatePaymentStatusDto } from './dto/update-payment-status.dto';
 import { ListPaymentLogsDto } from './dto/list-payment-logs.dto';
 import { UpdateProductsDeliveryDto } from './dto/update-products-delivery.dto';
+import { ReviewPaymentDto } from './dto/review-payment.dto';
+import { InscricaoPagaService } from 'src/event/inscricao-paga.service';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { ChurchModule } from '@prisma/client';
 import { Modulo } from 'src/planos/modulos';
@@ -62,6 +64,7 @@ export class PaymentController {
   constructor(
     private readonly paymentService: PaymentService,
     private readonly cronService: CronService,
+    private readonly inscricaoPaga: InscricaoPagaService,
   ) {}
 
   // ===============================
@@ -139,6 +142,66 @@ export class PaymentController {
     return this.paymentService.conferirPix(eventId, userId, referenceId);
   }
 
+  /**
+   * Inscrição só com pagamento: a tela da inscrição espera aqui enquanto a
+   * pessoa paga no checkout aberto em outra aba. Mesmas regras de acesso da
+   * tela do QR.
+   */
+  @ApiOperation({
+    summary: 'Acompanhar o pagamento de uma inscrição só com pagamento',
+  })
+  @Post('events/:idEvent/users/:idUser/payments/:paymentId/follow')
+  @HttpCode(200)
+  async acompanharPagamento(
+    @Param('idEvent') eventId: string,
+    @Param('idUser') userId: string,
+    @Param('paymentId') paymentId: string,
+    @Req() req: any,
+  ) {
+    await this.paymentService.assertCanSeePayments(
+      req.user?.userId,
+      userId,
+      eventId,
+    );
+
+    return this.paymentService.acompanharPagamento(eventId, userId, paymentId);
+  }
+
+  /**
+   * Inscrição só com pagamento, Pix estático: o comprovante que confirma a
+   * inscrição. Mesmas regras de acesso da tela do QR.
+   */
+  @ApiOperation({
+    summary:
+      'Enviar o comprovante do Pix estático (inscrição só com pagamento)',
+  })
+  @Post('events/:idEvent/users/:idUser/payments/pix/:referenceId/receipt')
+  @HttpCode(200)
+  @UseInterceptors(
+    FileFieldsInterceptor([{ name: 'receiptFile', maxCount: 1 }]),
+  )
+  @ApiConsumes('multipart/form-data')
+  async enviarComprovante(
+    @Param('idEvent') eventId: string,
+    @Param('idUser') userId: string,
+    @Param('referenceId') referenceId: string,
+    @UploadedFiles() files: { receiptFile?: Express.Multer.File[] },
+    @Req() req: any,
+  ) {
+    await this.paymentService.assertCanSeePayments(
+      req.user?.userId,
+      userId,
+      eventId,
+    );
+
+    return this.paymentService.enviarComprovante(
+      eventId,
+      userId,
+      referenceId,
+      files?.receiptFile?.[0],
+    );
+  }
+
   // ===============================
   // Pagamentos por evento
   // ===============================
@@ -148,6 +211,19 @@ export class PaymentController {
   @Get('events/:idEvent/payments')
   findByEvent(@Param('idEvent') eventId: string) {
     return this.paymentService.findPaymentsByEvent(eventId);
+  }
+
+  /**
+   * Inscrição só com pagamento: quem pagou e não coube (a vaga ou o estoque
+   * acabou) e o gateway não estornou sozinho. A tesouraria devolve e marca
+   * pelo reembolso (`PATCH payments/:paymentId/refund`).
+   */
+  @ApiOperation({ summary: 'Estornos manuais pendentes do evento' })
+  @Roles(...ADMIN_AREA_ROLES)
+  @AceitaTesoureiroDoEvento()
+  @Get('events/:idEvent/payments/manual-refunds')
+  estornosManuais(@Param('idEvent') eventId: string) {
+    return this.inscricaoPaga.estornosManuais(eventId);
   }
 
   // ===============================
@@ -298,6 +374,22 @@ export class PaymentController {
   @Patch('payments/:paymentId/refund')
   refund(@Param('paymentId') paymentId: string) {
     return this.paymentService.refundPayment(paymentId);
+  }
+
+  // ===============================
+  // Conferência do comprovante (Pix estático)
+  // ===============================
+  @ApiOperation({
+    summary: 'Aprovar ou recusar o comprovante de um "pago – ação necessária"',
+  })
+  @Roles(...ADMIN_AREA_ROLES)
+  @AceitaTesoureiroDoEvento()
+  @Patch('payments/:paymentId/review')
+  revisar(
+    @Param('paymentId') paymentId: string,
+    @Body() body: ReviewPaymentDto,
+  ) {
+    return this.inscricaoPaga.revisarComprovante(paymentId, body.approved);
   }
 
   // ===============================

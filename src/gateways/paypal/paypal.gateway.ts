@@ -377,6 +377,38 @@ export class PayPalGateway implements PaymentGateway {
   }
 
   /**
+   * O dinheiro do PayPal está na captura, não no pedido: cada captura
+   * concluída do pedido é estornada inteira. O Pix estático não passa pelo
+   * PayPal e não tem o que estornar aqui.
+   */
+  async refund(
+    referenceId: string,
+    ctx: GatewayContext,
+    checkoutId?: string,
+  ): Promise<void> {
+    if (!checkoutId || ehPixEstatico(checkoutId)) {
+      throw new GatewayResourceNotFoundError('PayPal', referenceId);
+    }
+
+    const cred = this.cred(ctx);
+    const pedido = await this.client.getOrder(checkoutId, cred, ctx.mode);
+    if (!pedido || referenciaDo(pedido) !== referenceId) {
+      throw new GatewayResourceNotFoundError('PayPal', referenceId);
+    }
+
+    const pagas = (
+      (pedido.purchase_units?.[0]?.payments?.captures ?? []) as any[]
+    ).filter((captura) => captura?.status === 'COMPLETED');
+    if (!pagas.length) {
+      throw new GatewayResourceNotFoundError('PayPal', referenceId);
+    }
+
+    for (const captura of pagas) {
+      await this.client.refundCapture(captura.id, cred, ctx.mode);
+    }
+  }
+
+  /**
    * O PayPal assina a notificação com certificado, mas conferir exige o
    * `webhook_id` da aplicação e uma chamada assíncrona — e este método é
    * síncrono. A garantia aqui é a mesma do PagBank: o corpo só aponta o

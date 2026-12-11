@@ -89,7 +89,11 @@ describe('createCheckout — escolha da forma de pagamento', () => {
         }),
       ),
     };
-    const service = new PaymentService(banco as any, registry as any);
+    const service = new PaymentService(
+      banco as any,
+      registry as any,
+      {} as any,
+    );
 
     const resposta: any = await service.createCheckout(dto);
 
@@ -118,7 +122,11 @@ describe('createCheckout — escolha da forma de pagamento', () => {
           gatewayResolvido([PaymentMethod.PIX, PaymentMethod.CREDIT_CARD]),
         ),
     };
-    const service = new PaymentService(prisma() as any, registry as any);
+    const service = new PaymentService(
+      prisma() as any,
+      registry as any,
+      {} as any,
+    );
 
     const resposta: any = await service.createCheckout({
       ...dto,
@@ -136,7 +144,11 @@ describe('createCheckout — escolha da forma de pagamento', () => {
     const registry = {
       paraIgreja: jest.fn().mockResolvedValue(gatewayResolvido(undefined)),
     };
-    const service = new PaymentService(banco as any, registry as any);
+    const service = new PaymentService(
+      banco as any,
+      registry as any,
+      {} as any,
+    );
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
 
     await expect(
@@ -163,7 +175,11 @@ describe('tela do QR — leitura e conferência', () => {
         .fn()
         .mockResolvedValue(gatewayResolvido(undefined, { listCharges })),
     };
-    const service = new PaymentService(banco as any, registry as any);
+    const service = new PaymentService(
+      banco as any,
+      registry as any,
+      {} as any,
+    );
     const baixa = jest
       .spyOn(service, 'updatePaymentWebhook')
       .mockResolvedValue(undefined as any);
@@ -182,7 +198,11 @@ describe('tela do QR — leitura e conferência', () => {
         where: {
           referenceId: 'ref-1',
           pixCode: { not: null },
-          payment: { userId: 'u-1', eventId: 'ev-1' },
+          payment: {
+            userId: 'u-1',
+            // a intenção (inscrição só com pagamento) guarda o evento à parte
+            OR: [{ eventId: 'ev-1' }, { intentEventId: 'ev-1' }],
+          },
         },
       }),
     );
@@ -392,7 +412,7 @@ describe('link aberto antes da troca de regra', () => {
       },
     };
     const banco = { $transaction: (fn: any) => fn(tx) };
-    const service = new PaymentService(banco as any, {} as any);
+    const service = new PaymentService(banco as any, {} as any, {} as any);
 
     await service.updatePaymentWebhook(
       'ref-1',
@@ -435,7 +455,7 @@ describe('baixa pelo gateway grava qual gateway foi', () => {
       payment: { updateMany, findMany: jest.fn().mockResolvedValue([]) },
     };
     const banco = { $transaction: (fn: any) => fn(tx) };
-    const service = new PaymentService(banco as any, {} as any);
+    const service = new PaymentService(banco as any, {} as any, {} as any);
 
     await service.updatePaymentWebhook(
       'ref-1',
@@ -487,7 +507,7 @@ describe('lançamento manual não herda o gateway', () => {
       },
       $transaction: (fn: any) => fn(tx),
     };
-    const service = new PaymentService(banco as any, {} as any);
+    const service = new PaymentService(banco as any, {} as any, {} as any);
 
     await service.updatePaymentStatus('p-1', {
       status: PaymentStatus.PAID,
@@ -616,7 +636,11 @@ describe('Pix aberto volta só se ainda estiver em vigor', () => {
       porConfigId: async () => casa,
     };
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    const service = new PaymentService(prisma as any, registry as any);
+    const service = new PaymentService(
+      prisma as any,
+      registry as any,
+      {} as any,
+    );
     const pagarComPix = () =>
       service.createCheckout({
         userId: 'u-1',

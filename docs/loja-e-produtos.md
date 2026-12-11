@@ -136,6 +136,14 @@ reserva de estoque dos produtos daquele pagamento.
 
 Arquivo: `prisma/schema.prisma`.
 
+## Inscrição só com pagamento (10/12/2026)
+
+Com a chave da igreja ligada, a compra paga da própria pessoa vira intenção:
+junto da inscrição, entra na intenção do ingresso; avulsa, vira intenção
+própria (`pendingPayment: true`). O estoque é conferido de novo na confirmação
+e, se acabou, o pedido inteiro é estornado. Produto pago não entra mais num
+ingresso já confirmado. Ver `docs/inscricao-so-com-pagamento.md`.
+
 ## Tela correspondente
 
 `ic-front`, `docs/loja-do-evento.md`.

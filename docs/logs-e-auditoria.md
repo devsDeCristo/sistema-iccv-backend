@@ -235,3 +235,11 @@ saúde, religião e o dízimo do `User`, e o `payload` do `Payment`. O log guard
 que mudou, sem o valor. Revogar o consentimento apaga esses dados, e uma cópia
 eterna em `logs` desfazia isso. Os logs gravados antes continuam com os
 valores: limpá-los é uma operação à parte no banco.
+
+## Escrita sem auditoria (10/12/2026)
+
+`RequestContext.semAuditoria` faz o middleware deixar a escrita passar sem
+log. Existe só para a simulação de `InscricaoPagaService.conferirAntesDeCobrar`
+(inscrição só com pagamento): as escritas dela são sempre desfeitas, mas o log
+é gravado fora da transação e sobreviveria ao rollback. Não usar para
+esconder escrita que fica.

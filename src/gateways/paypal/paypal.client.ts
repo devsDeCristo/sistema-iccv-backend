@@ -139,4 +139,22 @@ export class PayPalClient {
       falhaDoGateway(this.logger, 'PayPal', 'capturar pedido', err);
     }
   }
+
+  /** Estorno total de uma captura; o corpo vazio é "devolver tudo" */
+  async refundCapture(
+    captureId: string,
+    cred: PayPalCredenciais,
+    mode: PaymentProviderMode,
+  ): Promise<void> {
+    try {
+      const http = await this.http(cred, mode);
+      await http.post(
+        `/v2/payments/captures/${encodeURIComponent(captureId)}/refund`,
+        {},
+        { headers: { 'PayPal-Request-Id': `estorno-${captureId}` } },
+      );
+    } catch (err: any) {
+      falhaDoGateway(this.logger, 'PayPal', 'estornar captura', err);
+    }
+  }
 }

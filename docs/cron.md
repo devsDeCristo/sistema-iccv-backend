@@ -21,6 +21,7 @@ agrupável, em vez de linhas soltas sem origem.
 | Rotina | Agenda | O que faz |
 | --- | --- | --- |
 | `reconcilePayments` | `EVERY_3_HOURS` | reconcilia cobranças pendentes com os gateways de pagamento |
+| `retomarInscricoesPagas` | `EVERY_10_MINUTES` | inscrição só com pagamento: a intenção paga há mais de 5 min sem virar inscrição nem estorno é concluída de novo (ver `docs/inscricao-so-com-pagamento.md`) |
 | `purgeExpiredUserTokens` | `EVERY_DAY_AT_3AM` | apaga tokens de redefinição de senha vencidos |
 | `purgarHistoricoDeAcesso` | `EVERY_DAY_AT_4AM` | apaga com mais de 1 ano: sessões acabadas, telas, tentativas de login e registro de atividades (ver `docs/sessoes.md`, Retenção) |
 
@@ -46,6 +47,12 @@ só o que a rotina, como cron, decide sozinha:
 - **Erro em uma cobrança não trava a rodada:** falha ao consultar um gateway
   (rede, credencial ausente, recurso não encontrado no gateway) é registrada e
   a rotina segue para a próxima cobrança pendente.
+- **Inscrição só com pagamento:** cobrança que vira `PAID` e é intenção
+  (`intentEventId`) é concluída na hora (`InscricaoPagaService.concluir`). As
+  intenções não têm `eventId`; o filtro do botão do painel casa também por
+  `intentEventId`, e a intenção conta para o filtro do módulo desligado. A
+  intenção **cancelada** (trocada por uma tentativa nova) também é conferida:
+  o link dela pode ter sido pago; só volta se o gateway disser pago.
 - **Retorno:** `{ conferidas, atualizadas }` — quantas cobranças entraram na
   rodada e quantas mudaram de status. É o que a rota manual devolve ao painel.
 

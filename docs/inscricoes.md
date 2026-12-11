@@ -216,8 +216,15 @@ fechava assim. Desde 08/12/2026.
 ## Remoção do inscrito
 
 `DELETE :idEvent/users/:idUser/rule/:roleRegistrationId` (`ADMIN_ROLES`)
-chama `removeUserFromEvent`, que apaga em transação, para aquele usuário
-naquele evento:
+chama `removeUserFromEvent`. Desde 10/12/2026 a remoção é **do grupo** da
+regra, não do evento: inscrita em outros grupos, a pessoa sai só deste — apaga
+as `EventOnUsersRolesRegistration` das regras desse grupo e o
+`PaymentCheckout`/`Payment` desses ingressos; quarto, ônibus, equipe,
+check-in e os outros grupos ficam. Antes, remover numa aba tirava a pessoa
+de todos os grupos.
+
+Sendo o último grupo dela, sai do evento inteiro, e a transação apaga, para
+aquele usuário naquele evento:
 
 - `PaymentCheckout`/`Payment` **só do ingresso** (`roleRegistrationId`
   preenchido) — compra avulsa da loja fica, é dinheiro já recebido, e o
@@ -237,7 +244,9 @@ o `Payment` pago do ingresso some junto (a trilha em `payment_logs` fica). O
 aviso é da tela: `GET :idEvent/users` devolve o status do pagamento de cada
 ingresso em `groupsRegistration[].roles[].paymentStatus` (só o status, para
 quem já vê a Tesouraria), e a confirmação muda quando algum está pago ou em
-análise — ver `ic-front docs/admin-inscritos.md`.
+análise — ver `ic-front docs/admin-inscritos.md`. O aviso olha só os
+ingressos do grupo da aba, e diz se a pessoa sai do evento (último grupo) ou
+continua nos outros.
 
 A resposta traz a contagem de cada apagamento. Existe também `removeRelation`,
 que apaga só a `EventOnUsers` — sem rota no controller chamando-a hoje.
@@ -289,3 +298,12 @@ saem para quem administra o evento: super admin, admin da igreja do evento ou
 admin deste evento (`administraOEvento`). A tesouraria cuida de pagamento e
 recebe a lista sem nada disso. A regra fica em `paraLista`
 (`src/user/dados-sensiveis.ts`).
+
+## Inscrição só com pagamento (10/12/2026)
+
+Com a chave da igreja ligada, `registerUserInEvent` chamado pela própria pessoa
+(`requesterId === userId`, sem `tx`) passa `{ intencao: true }` a
+`_registerUserInEventTx`: as verificações são as de sempre, mas o ingresso pago
+vira só uma cobrança (`PENDING_PAYMENT`), sem `EventOnUsers` nem vaga. A
+confirmação usa a mesma função com `{ pagamentos, semEspera }`. Painel, lista
+de espera e troca de grupo não mudam. Ver `docs/inscricao-so-com-pagamento.md`.

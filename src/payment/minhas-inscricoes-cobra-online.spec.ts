@@ -34,7 +34,11 @@ describe('Minhas Inscrições — modulePayment', () => {
       igrejaCobraOnline: async (churchId: string) => churchId === 'ig-1',
       taxasDeServicoDaIgreja: async () => null,
     };
-    const service = new PaymentService(prisma as any, registry as any);
+    const service = new PaymentService(
+      prisma as any,
+      registry as any,
+      {} as any,
+    );
 
     const eventos = await service.findUserEventsWithRoles('u-1', 'u-1');
 

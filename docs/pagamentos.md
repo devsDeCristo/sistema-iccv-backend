@@ -698,3 +698,15 @@ Pagamento em dinheiro não tem comprovante. Na baixa manual (`PUT /payments/:pay
 - **Quem deu baixa:** o controller passa `req.user.userId` para `updatePaymentStatus`.
 - **Comprovante enviado manda:** com arquivo, ou com comprovante já anexado, o termo não é gerado.
 - Gerado com `pdf-lib` (fonte Helvetica embutida), sem Chrome. Arquivos: `src/payment/termo-de-recebimento.ts`; teste em `src/payment/termo-de-recebimento.spec.ts`.
+
+## Inscrição só com pagamento (10/12/2026)
+
+Chave da igreja (`Church.paymentRequired`): quem se inscreve ou compra sozinho
+pela página do evento só ganha a vaga depois que o gateway confirma. A cobrança
+nasce como **intenção** (`intentEventId`, `eventId` nulo), `createCheckout`
+confere a vaga antes de abrir a ordem, e toda baixa (webhook, reconciliação,
+checkout aberto, comprovante do Pix estático) chama
+`InscricaoPagaService.concluir`, que inscreve ou estorna pelo novo
+`PaymentGateway.refund` (PayPal, Mercado Pago, PagBank e Ton; InfinitePay fica
+para o estorno manual). `reviewRequired` marca o **pago – ação necessária** e o
+estorno manual pendente. Detalhes em `docs/inscricao-so-com-pagamento.md`.

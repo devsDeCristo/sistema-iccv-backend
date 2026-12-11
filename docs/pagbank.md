@@ -134,3 +134,10 @@ Não versionar tokens, chaves privadas ou valores reais de `PAYMENT_CREDENTIALS_
 - [Consultar checkout](https://developer.pagbank.com.br/reference/consultar-checkout.md)
 - [Criar checkout](https://developer.pagbank.com.br/reference/criar-checkout.md)
 - [Códigos de status](https://developer.pagbank.com.br/docs/codigos-de-status.md)
+
+## Estorno (10/12/2026)
+
+`refund` (inscrição só com pagamento, `docs/inscricao-so-com-pagamento.md`):
+cada cobrança `PAID` do pedido (`ORDE_`) ou do checkout é devolvida por
+`POST /charges/{id}/cancel` com o valor pago, `x-idempotency-key:
+estorno-<id>`.

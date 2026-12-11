@@ -199,20 +199,23 @@ export class EventTenantGuard implements CanActivate {
     if (paymentId) {
       const payment = await this.prisma.payment.findUnique({
         where: { id: paymentId },
-        select: { eventId: true },
+        select: { eventId: true, intentEventId: true },
       });
 
       if (!payment) {
         throw new NotFoundException('Pagamento não encontrado');
       }
 
-      if (!payment.eventId) {
+      // a intenção (inscrição só com pagamento) guarda o evento à parte, até
+      // virar inscrição; o servidor é quem grava, a partir do evento da rota
+      const eventId = payment.eventId ?? payment.intentEventId;
+      if (!eventId) {
         throw new ForbiddenException(
           'Este pagamento não está ligado a nenhum evento, e não há como saber de qual igreja ele é',
         );
       }
 
-      return payment.eventId;
+      return eventId;
     }
 
     return null;

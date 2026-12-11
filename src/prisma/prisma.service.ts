@@ -348,7 +348,8 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
         params.model === 'UserSession' ||
         params.model === 'SessionPageView' ||
         params.model === 'Notification' ||
-        params.model === 'NotificationRecipient'
+        params.model === 'NotificationRecipient' ||
+        requestContext.getStore()?.semAuditoria
       ) {
         return next(params);
       }
@@ -628,10 +629,16 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
     );
     if (pendentes.length === 0) return;
 
-    const cobrancas = await this.payment.findMany({
-      where: { id: { in: [...new Set(pendentes.map((p) => p.paymentId))] } },
-      select: { id: true, userId: true, eventId: true },
-    });
+    const cobrancas = (
+      await this.payment.findMany({
+        where: { id: { in: [...new Set(pendentes.map((p) => p.paymentId))] } },
+        select: { id: true, userId: true, eventId: true, intentEventId: true },
+      })
+    ).map(({ intentEventId, ...cobranca }) => ({
+      ...cobranca,
+      // a intenção (inscrição só com pagamento) é do evento dela na trilha
+      eventId: cobranca.eventId ?? intentEventId,
+    }));
 
     const porId = new Map(cobrancas.map((c) => [c.id, c]));
 
