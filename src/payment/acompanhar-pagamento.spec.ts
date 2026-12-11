@@ -6,7 +6,7 @@ import { PaymentService } from './payment.service';
  * outra aba lendo daqui. O estado tem de bater com o que aconteceu.
  */
 describe('acompanharPagamento', () => {
-  const montar = (antes: any, depois = antes) => {
+  const montar = (antes: any, depois = antes, inscricaoPaga: any = {}) => {
     const findFirst = jest
       .fn()
       .mockResolvedValueOnce(antes)
@@ -14,7 +14,7 @@ describe('acompanharPagamento', () => {
     const service = new PaymentService(
       { payment: { findFirst } } as any,
       {} as any,
-      {} as any,
+      inscricaoPaga,
     );
     const perguntar = jest
       .spyOn(service as any, 'perguntarAoGateway')
@@ -53,6 +53,20 @@ describe('acompanharPagamento', () => {
     await expect(
       manual.service.acompanharPagamento('ev-1', 'u-1', 'p-1'),
     ).resolves.toEqual({ state: 'NOT_INCLUDED', refunded: false });
+  });
+
+  // a conclusão caiu no meio: sem isto a tela esperava a rotina (até 15 min)
+  it('pago e ainda intenção: a consulta conclui', async () => {
+    const concluir = jest.fn();
+    const { service } = montar(
+      intencao(PaymentStatus.PAID),
+      intencao(PaymentStatus.PAID, { intentEventId: null }),
+      { concluir },
+    );
+    await expect(
+      service.acompanharPagamento('ev-1', 'u-1', 'p-1'),
+    ).resolves.toEqual({ state: 'CONFIRMED', refunded: false });
+    expect(concluir).toHaveBeenCalledWith('ref-1');
   });
 
   it('cancelada não pergunta; recusada continua em aberto', async () => {

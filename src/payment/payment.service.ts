@@ -1555,6 +1555,9 @@ export class PaymentService {
           resolvido.context,
           checkout.checkoutId,
         );
+        // nada cobrado ainda (o checkout hospedado do PagBank responde lista
+        // vazia antes do pagamento): o `reduce` sem valor inicial estouraria
+        if (!charges.length) return;
         const recente = charges.reduce((atual, item) =>
           item.createdAt > atual.createdAt ? item : atual,
         );
@@ -1619,11 +1622,32 @@ export class PaymentService {
       antes.intentEventId &&
       AINDA_EM_ABERTO.includes(antes.status)
     ) {
-      await this.perguntarAoGateway(
-        eventId,
-        { ...checkout, payment: { status: antes.status } },
-        INTERVALO_DO_ACOMPANHAMENTO,
-      );
+      // gateway fora do ar, limite de chamadas (429), integração removida: a
+      // tela segue com o que o banco sabe, e a próxima consulta tenta de novo
+      try {
+        await this.perguntarAoGateway(
+          eventId,
+          { ...checkout, payment: { status: antes.status } },
+          INTERVALO_DO_ACOMPANHAMENTO,
+        );
+      } catch (erro) {
+        this.logger.warn(
+          `Acompanhamento de ${
+            checkout.referenceId
+          }: o gateway não respondeu (${(erro as Error)?.message})`,
+        );
+      }
+    }
+    // pago e ainda intenção: a conclusão caiu no meio (erro passageiro).
+    // Sem isto a tela esperaria a rotina de `retomarParadas`, de até 15 min;
+    // `concluir` é idempotente e seguro em paralelo com o aviso e o cron
+    if (
+      checkout &&
+      antes.intentEventId &&
+      antes.status === PaymentStatus.PAID &&
+      !antes.reviewRequired
+    ) {
+      await this.inscricaoPaga.concluir(checkout.referenceId);
     }
 
     const agora = (await ler()) ?? antes;

@@ -178,6 +178,12 @@ Responde `state`:
   organização devolve;
 - `CANCELED`: a tentativa não vale mais.
 
+Pago e ainda intenção (a conclusão caiu no meio) é concluído pela própria
+consulta, em vez de esperar `retomarParadas`. Erro do gateway (fora do ar,
+429, integração removida) não derruba a consulta: ela responde com o que o
+banco sabe. Lista de cobranças vazia (checkout hospedado do PagBank antes do
+pagamento) é "nada novo" — também no "já paguei" do Pix, onde antes estourava.
+
 ## Rotas
 
 | Rota | Quem |
