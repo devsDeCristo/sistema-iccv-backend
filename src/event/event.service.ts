@@ -728,6 +728,7 @@ export class EventService {
                 minorApprovalReviewedById: null,
                 minorApprovalReviewedAt: null,
                 minorApprovalRejectionReason: null,
+                guardianAtEvent: false,
               },
             }),
           ]
@@ -1751,6 +1752,7 @@ export class EventService {
         minorApprovalReviewedById: item.minorApprovalReviewedById,
         minorApprovalReviewedAt: item.minorApprovalReviewedAt,
         minorApprovalRejectionReason: item.minorApprovalRejectionReason,
+        guardianAtEvent: item.guardianAtEvent,
       };
     });
   }
@@ -4213,11 +4215,15 @@ export class EventService {
         minorApprovalRejectionReason: null,
         minorApprovalReviewedById: null,
         minorApprovalReviewedAt: null,
+        guardianAtEvent: false,
       },
     });
   }
 
-  /** Admin aprova ou recusa a liberação de um participante menor de idade. */
+  /**
+   * Admin aprova ou recusa a liberação de um participante menor de idade.
+   * Com os pais também no evento (`guardianAtEvent`), o termo é dispensado.
+   */
   async reviewGuardianApproval(
     userId: string,
     eventId: string,
@@ -4239,12 +4245,16 @@ export class EventService {
       );
     }
 
+    const guardianAtEvent =
+      body.status === MinorApprovalStatus.APPROVED && !!body.guardianAtEvent;
+
     if (
       body.status === MinorApprovalStatus.APPROVED &&
+      !guardianAtEvent &&
       !registration.signedTermUrl
     ) {
       throw new BadRequestException(
-        'Anexe o termo assinado antes de aprovar a liberação',
+        'Anexe o termo assinado ou informe que os pais estão no evento antes de aprovar a liberação',
       );
     }
 
@@ -4262,6 +4272,7 @@ export class EventService {
           body.status === MinorApprovalStatus.REJECTED
             ? body.reason!.trim()
             : null,
+        guardianAtEvent,
       },
     });
   }

@@ -489,6 +489,16 @@ export class GuardianApprovalDto {
   @IsOptional()
   @IsString()
   reason?: string;
+
+  @ApiProperty({
+    example: false,
+    description:
+      'Os pais/responsáveis também estão no evento — aprova sem o termo assinado',
+    required: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  guardianAtEvent?: boolean;
 }
 
 /** O que muda na cópia de um evento: o resto vem do original */

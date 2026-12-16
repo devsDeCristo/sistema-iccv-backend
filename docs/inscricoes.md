@@ -121,7 +121,7 @@ início do evento** (`event.startDate`), não na data da inscrição.
 | --- | --- |
 | `NOT_REQUIRED` | Maior de idade na data do evento — não precisa de termo |
 | `PENDING` | Menor; aguardando envio do termo ou revisão do admin |
-| `APPROVED` | Admin conferiu o termo e liberou o participante |
+| `APPROVED` | Admin liberou o participante: conferiu o termo, ou os pais estão no evento (`guardianAtEvent`) |
 | `REJECTED` | Admin recusou o termo — o responsável pode reenviar |
 
 **Envio do termo assinado** — `POST :idEvent/users/:idUser/guardian-term`
@@ -129,13 +129,20 @@ início do evento** (`event.startDate`), não na data da inscrição.
 para quem tem permissão de inscrever terceiros (`assertPodeInscrever`). Recusa `404` sem inscrição, `400` se `NOT_REQUIRED`. O
 arquivo vira data URI gravado em `signedTermUrl` (sem Storage — cada termo
 é um arquivo só). Todo reenvio, mesmo após recusa, volta o status para
-`PENDING` e limpa motivo e dados de revisão anteriores.
+`PENDING` e limpa motivo, `guardianAtEvent` e dados de revisão anteriores.
 
 **Aprovação/recusa** — `PUT :idEvent/users/:idUser/guardian-approval`,
 `ADMIN_ROLES`. Corpo `GuardianApprovalDto` (`status`: `APPROVED`/`REJECTED`;
-`reason` obrigatório em `REJECTED`). Recusa `400` se `NOT_REQUIRED`, se
-`APPROVED` sem `signedTermUrl` gravado, ou se `REJECTED` sem `reason`.
+`reason` obrigatório em `REJECTED`; `guardianAtEvent` opcional). Recusa `400`
+se `NOT_REQUIRED`, se `APPROVED` sem `signedTermUrl` gravado e sem
+`guardianAtEvent`, ou se `REJECTED` sem `reason`.
 Grava `minorApprovalReviewedById`/`minorApprovalReviewedAt`.
+
+**Pais no evento** (`EventOnUsers.guardianAtEvent`) — quando os
+pais/responsáveis também estão no evento, o admin aprova sem termo. É o admin
+quem afirma: o sistema não confere se os pais têm inscrição. A coluna guarda
+por que não há termo, só vale em `APPROVED` e volta a `false` na recusa, no
+envio de um termo ou quando a pessoa deixa de precisar de liberação.
 
 Arquivo: `src/event/event.service.ts` (`uploadGuardianTerm`,
 `reviewGuardianApproval`), `src/event/dto/event.dto.ts`

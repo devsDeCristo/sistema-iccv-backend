@@ -595,6 +595,9 @@ model EventOnUsers {
   minorApprovalReviewedAt      DateTime?
   /// Só em `REJECTED`; limpo quando o status muda para outra coisa.
   minorApprovalRejectionReason String?
+  /// Aprovado sem termo porque os pais/responsáveis também estão no evento.
+  /// Só em `APPROVED`; volta a falso quando o status muda para outra coisa.
+  guardianAtEvent              Boolean             @default(false)
 
   /// Quando a pessoa aceitou o termo do evento (`data.registrationTerm`), na
   /// tela de inscrição. Nulo é o caso comum: evento sem termo, ou inscrição
@@ -613,7 +616,7 @@ enum MinorApprovalStatus {
   /// Menor de idade; aguardando o responsável enviar o termo assinado ou o
   /// admin revisar o que já foi enviado
   PENDING
-  /// Admin conferiu o termo e liberou o participante
+  /// Admin liberou o participante: conferiu o termo, ou os pais estão no evento
   APPROVED
   /// Admin recusou o termo enviado — o responsável pode reenviar
   REJECTED
