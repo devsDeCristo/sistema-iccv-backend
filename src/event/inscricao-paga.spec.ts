@@ -149,6 +149,31 @@ describe('inscrição só com pagamento — confirmação', () => {
   });
 });
 
+describe('inscrição só com pagamento — nada a cobrar', () => {
+  it('o voucher zerou: paga a intenção que espera, confirma a vaga e manda o e-mail', async () => {
+    const { service, tx, eventos } = montar();
+    await service.confirmarSemCobranca(['p1']);
+    expect(tx.payment.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ['p1'] },
+        intentEventId: { not: null },
+        status: PaymentStatus.WAITING,
+      },
+      data: { status: PaymentStatus.PAID, method: 'CASH' },
+    });
+    expect(eventos._registerUserInEventTx).toHaveBeenCalled();
+    expect(eventos.sendEmailConfirmation).toHaveBeenCalled();
+  });
+
+  it('sem vaga: a recusa sobe e não há e-mail', async () => {
+    const { service, eventos } = montar({ coube: false });
+    await expect(service.confirmarSemCobranca(['p1'])).rejects.toThrow(
+      'As vagas de A acabaram',
+    );
+    expect(eventos.sendEmailConfirmation).not.toHaveBeenCalled();
+  });
+});
+
 describe('inscrição só com pagamento — antes de cobrar', () => {
   it('a simulação roda sem log de auditoria (o rollback não o desfaria)', async () => {
     const { service, prisma } = montar();
@@ -228,7 +253,7 @@ describe('inscrição só com pagamento — chave desligada', () => {
 });
 
 describe('inscrição só com pagamento — a intenção não ocupa vaga', () => {
-  const montarTx = (lotado = false) => ({
+  const montarTx = (lotado = false, comVoucher: object[] = []) => ({
     user: {
       findUnique: jest.fn().mockResolvedValue({
         id: 'u',
@@ -259,11 +284,16 @@ describe('inscrição só com pagamento — a intenção não ocupa vaga', () =>
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       create: jest.fn(),
+      update: jest.fn(),
     },
     waitlist: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn() },
     eventOnUsers: { upsert: jest.fn() },
     paymentCheckout: { updateMany: jest.fn() },
     payment: {
+      // as tentativas anteriores com voucher
+      findMany: jest.fn().mockResolvedValue(comVoucher),
+      findUnique: jest.fn().mockResolvedValue({ intentDiscountPercent: 20 }),
+      update: jest.fn(),
       updateMany: jest.fn(),
       create: jest.fn().mockResolvedValue({ id: 'p1' }),
     },
@@ -302,6 +332,47 @@ describe('inscrição só com pagamento — a intenção não ocupa vaga', () =>
     });
     expect(tx.eventOnUsers.upsert).not.toHaveBeenCalled();
     expect(tx.eventOnUsersRolesRegistration.create).not.toHaveBeenCalled();
+  });
+
+  it('refazer a inscrição leva o voucher já gasto para a tentativa nova', async () => {
+    const tx = montarTx(false, [
+      { intentRoleId: 'r1', intentDiscountPercent: 20 },
+      { intentRoleId: 'r1', intentDiscountPercent: 10 },
+    ]);
+    await service._registerUserInEventTx(
+      tx as any,
+      'u',
+      'ev',
+      ['r1'],
+      true,
+      false,
+      { intencao: true },
+    );
+    // o maior desconto, e o valor de R$ 250 com 20%
+    expect(tx.payment.create.mock.calls[0][0].data).toMatchObject({
+      intentDiscountPercent: 20,
+      amount: 200,
+    });
+  });
+
+  it('na confirmação, o desconto da intenção passa para a inscrição', async () => {
+    const tx = montarTx();
+    await service._registerUserInEventTx(
+      tx as any,
+      'u',
+      'ev',
+      ['r1'],
+      false,
+      false,
+      { pagamentos: new Map([['r1', 'p1']]), semEspera: true },
+    );
+    expect(tx.payment.update.mock.calls[0][0].data).toMatchObject({
+      eventId: 'ev',
+      intentDiscountPercent: null,
+    });
+    expect(tx.eventOnUsersRolesRegistration.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { discountPercent: 20 } }),
+    );
   });
 
   it('sem opções, a inscrição é a de sempre (vaga e cobrança no evento)', async () => {

@@ -561,6 +561,7 @@ model Event {
   news       News[]
   products   EventProduct[]
   treasurers EventTreasurer[]
+  vouchers   Voucher[]
   admins     EventAdmin[]
   /// O certificado de participação, quando configurado — ver `EventCertificate`
   certConfig EventCertificate?
@@ -639,6 +640,39 @@ model EventCertificate {
   updatedAt DateTime @updatedAt
 
   @@map("event_certificates")
+}
+
+/// Voucher de desconto: código de uso único que o inscrito aplica no próprio
+/// ingresso, e o desconto entra na hora (grava `discountPercent` da
+/// inscrição, como o desconto do painel). Quem gera é a tesouraria do evento.
+/// Ids de pessoa soltos, como `productsDeliveredById`: o histórico não some se
+/// a pessoa for removida.
+model Voucher {
+  id                 String    @id @default(uuid())
+  /// Único no sistema todo, mas só vale no evento dele
+  code               String    @unique
+  eventId            String
+  event              Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  /// Um dos dois: pontos percentuais sobre o ingresso, como `discountPercent`
+  /// da inscrição, ou valor fixo em reais. O fixo vira percentual do ingresso
+  /// na hora de aplicar — a inscrição só guarda percentual.
+  discountPercent    Float?
+  discountAmount     Float?
+  createdAt          DateTime  @default(now())
+  createdById        String
+  usedAt             DateTime?
+  usedById           String?
+  /// O ingresso que levou o desconto
+  roleRegistrationId String?
+  /// Cancelado pela tesouraria antes de alguém usar
+  canceledAt         DateTime?
+  /// Quantas vezes tentaram usar depois de usado ou cancelado
+  reuseAttempts      Int       @default(0)
+  lastAttemptAt      DateTime?
+  lastAttemptById    String?
+
+  @@index([eventId])
+  @@map("vouchers")
 }
 
 model EventOnUsersRolesRegistration {
@@ -771,6 +805,10 @@ model Payment {
   intentRole          RolesRegistration? @relation("IntencaoDeInscricao", fields: [intentRoleId], references: [id], onDelete: SetNull)
   /// O termo do evento foi aceito no pedido: vira `termsAcceptedAt` na confirmação
   intentTermsAccepted Boolean            @default(false)
+  /// Desconto do voucher aplicado na intenção, em pontos percentuais (como
+  /// `discountPercent` da inscrição): a intenção ainda não tem inscrição onde
+  /// guardá-lo. Na confirmação ele passa para a inscrição e volta a nulo.
+  intentDiscountPercent Float?
   /// Precisa de alguém da tesouraria. Num pagamento confirmado é o "pago –
   /// ação necessária" (Pix estático, pago por comprovante, sem gateway que
   /// confirme); numa intenção paga é o estorno manual (a vaga acabou e o

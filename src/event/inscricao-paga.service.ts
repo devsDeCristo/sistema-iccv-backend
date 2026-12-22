@@ -5,7 +5,12 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { CheckoutStatus, PaymentStatus, Prisma } from '@prisma/client';
+import {
+  CheckoutStatus,
+  PaymentMethod,
+  PaymentStatus,
+  Prisma,
+} from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { MailService } from 'src/mail/mail.service';
 import { PaymentGatewayRegistry } from 'src/gateways/core/payment-gateway.registry';
@@ -134,19 +139,7 @@ export class InscricaoPagaService {
         return;
       }
 
-      if (feito?.inscricao) {
-        this.eventos
-          .sendEmailConfirmation({
-            user: feito.inscricao.user,
-            event: feito.inscricao.event,
-            tickets: feito.inscricao.results,
-          })
-          .catch((erro) =>
-            this.logger.error(
-              `Falha no e-mail da inscrição paga ${referenceId}: ${erro?.message}`,
-            ),
-          );
-      }
+      this.enviarConfirmacao(feito, referenceId);
     } catch (erro) {
       this.logger.error(
         `Inscrição paga ${referenceId} não concluída: ${
@@ -154,6 +147,46 @@ export class InscricaoPagaService {
         }`,
       );
     }
+  }
+
+  /**
+   * A intenção que não tem nada a cobrar (o voucher zerou o ingresso) não terá
+   * aviso do gateway que a confirme: é confirmada aqui, já paga como o
+   * ingresso gratuito (`CASH`). Sem vaga, a recusa sobe e nada é gravado —
+   * não há dinheiro a devolver.
+   */
+  async confirmarSemCobranca(ids: string[]) {
+    const feito = await emTransacaoSerializavel(this.prisma, async (tx) => {
+      await tx.payment.updateMany({
+        where: {
+          id: { in: ids },
+          intentEventId: { not: null },
+          status: PaymentStatus.WAITING,
+        },
+        data: { status: PaymentStatus.PAID, method: PaymentMethod.CASH },
+      });
+      return this.materializarTx(tx, ids, [PaymentStatus.PAID]);
+    });
+    this.enviarConfirmacao(feito, ids.join(','));
+  }
+
+  /** O e-mail da inscrição confirmada, sem segurar quem chamou */
+  enviarConfirmacao(
+    feito: Awaited<ReturnType<InscricaoPagaService['materializarTx']>>,
+    referencia: string,
+  ) {
+    if (!feito?.inscricao) return;
+    this.eventos
+      .sendEmailConfirmation({
+        user: feito.inscricao.user,
+        event: feito.inscricao.event,
+        tickets: feito.inscricao.results,
+      })
+      .catch((erro) =>
+        this.logger.error(
+          `Falha no e-mail da inscrição paga ${referencia}: ${erro?.message}`,
+        ),
+      );
   }
 
   /**

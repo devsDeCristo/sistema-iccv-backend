@@ -398,6 +398,110 @@ link antigo tinha o valor de antes do desconto) e responde
 R$ 10). A conta é a de `centavosACobrar`, a mesma da cobrança: produto pago
 junto não leva desconto e continua cobrado.
 
+### Voucher de desconto (22/12/2026)
+
+Código de **uso único** que a tesouraria do evento gera e o inscrito aplica no
+próprio ingresso; o desconto entra na hora. Código: `src/payment/voucher.service.ts`
+(rotas no `PaymentController`), teste em `src/payment/voucher.spec.ts`.
+
+- **Modelo:** `Voucher` (tabela `vouchers`): `code` único no sistema, `eventId`,
+  o desconto em **um** de dois campos — `discountPercent` (pontos percentuais,
+  como o da inscrição) ou `discountAmount` (valor fixo em reais) —, quem gerou, quando
+  e por quem foi usado e em qual ingresso (`roleRegistrationId`), `canceledAt`,
+  e `reuseAttempts` / `lastAttemptAt` / `lastAttemptById` (tentativas de usar
+  depois de usado ou cancelado). Ids de pessoa soltos. Migration
+  `20261222100000_vouchers` — só cria a tabela. Na intenção, o desconto mora em
+  `Payment.intentDiscountPercent` (migration `20261222110000_desconto_da_intencao`,
+  uma coluna nula).
+- **Independe da configuração de pagamento:** vale na igreja que cobra pelo
+  site, na que não cobra (o acerto é com a organização; a cobrança do ingresso
+  existe do mesmo jeito e recebe o desconto) e na inscrição só com pagamento.
+- **Código:** 8 caracteres de um alfabeto de 32 sem 0/O/1/I (`randomBytes`,
+  sem viés). O digitado é normalizado: maiúsculo, sem espaço nem traço.
+- **Rotas da tesouraria** (`ADMIN_AREA_ROLES` + tesoureiro(a) e admin do evento,
+  recorte pelo `EventTenantGuard`): `GET /events/:idEvent/vouchers`,
+  `POST /events/:idEvent/vouchers` `{ type: PERCENT | AMOUNT, value (0,01+; até 100 no percentual), quantity (1–100) }`
+  e `PATCH /events/:idEvent/vouchers/:voucherId/cancel` (só o ainda não usado;
+  o evento entra no filtro, então um id de outro evento não cancela nada).
+- **Aplicar:** `POST /events/:idEvent/users/:idUser/vouchers`
+  `{ code, roleRegistrationId }`, com o mesmo acesso de criar o checkout
+  (`assertCanSeePayments`). Grava o percentual em `discountPercent` da inscrição,
+  recalcula `Payment.amount` (`valorDoIngresso`) e desativa os checkouts ativos
+  do pagamento — o mesmo efeito do desconto do painel. Responde
+  `{ discount }`, o desconto em reais. **Valor fixo** vira o percentual exato
+  do preço do ingresso naquela hora (R$ 50 num de R$ 150 grava 33,333…%, sem
+  arredondar): a inscrição só guarda percentual, e assim a cobrança
+  (`centavosACobrar`) e o `amount` (`valorDoIngresso`) chegam aos mesmos
+  centavos sem mudar conta nenhuma. Maior que o ingresso, para em 100% (os
+  produtos seguem cobrados). Como é percentual daí em diante, a troca de
+  ingresso leva o percentual: R$ 50 em 33,33% de um de R$ 150 vira R$ 100 num
+  de R$ 300. Recusa:
+  - código inexistente **ou de outro evento** → "Voucher inválido para este
+    evento" (a mesma resposta: não revela código alheio; não conta tentativa);
+  - já usado ou cancelado → recusa e **soma uma tentativa de reuso**;
+  - sem inscrição nem intenção esperando pagamento (`WAITING`/`DECLINED`) nesse
+    ingresso → 404;
+  - ingresso já pago, em análise ou estornado, ou de preço zero → 400;
+  - inscrição com desconto igual ou maior → 400, **sem gastar o voucher** (não
+    soma: fica o maior).
+- **Zerou, quita na hora** (22/12/2026): se depois do voucher o pagamento
+  fica em R$ 0 (100% no ingresso e nenhum produto pago junto), o `resgatar`
+  chama `PaymentService.quitarSemCobranca` — o mesmo caminho do checkout de
+  desconto total: `PAID`, `CASH`, origem `PENDING`, e os links antigos
+  desativados aqui e no gateway — e responde `paid: true`. A tela não passa
+  pela escolha da forma de pagamento. Com produto pago junto, segue em aberto.
+- **Inscrição só com pagamento** (22/12/2026): sem inscrição, o alvo é a
+  intenção (`Payment` com `intentEventId`/`intentRoleId`). O percentual vai para
+  `intentDiscountPercent`, o `amount` é recalculado e os checkouts ativos saem;
+  `centavosACobrar` usa o desconto da inscrição ou, sem ela, o da intenção. Quando
+  a intenção vira inscrição (`_registerUserInEventTx`, ramo `jaPago`), o
+  percentual passa para `discountPercent` da inscrição e sai da intenção.
+  **Zerou:** a intenção é marcada paga e vira inscrição na mesma transação
+  serializável do voucher (`InscricaoPagaService.materializarTx`), com o e-mail
+  de confirmação; sem vaga, nada é gravado e o voucher continua livre.
+  Só a intenção `WAITING` recebe voucher: a recusada não se paga mais
+  (`createCheckout` a recusa), e o desconto ficaria sem uso.
+  **Refazer a inscrição não perde o voucher:** a tentativa nova do mesmo
+  ingresso herda o maior `intentDiscountPercent` das anteriores (`WAITING` ou
+  `DECLINED`) e nasce com o `amount` já com desconto. **Intenção sem nada a
+  cobrar no checkout** (o desconto herdado zerou o ingresso): o caminho de
+  total zero do `createCheckout` chama `InscricaoPagaService.confirmarSemCobranca`,
+  que paga e confirma a vaga — antes ela ficava paga sem virar inscrição, porque
+  quem confirma é o aviso do gateway, e ali não há gateway.
+- **Pente fino (22/12/2026):** o que o `resgatar` lê antes da transação é
+  conferido de novo dentro dela. O pagamento só é gravado se ainda estiver em
+  aberto (a intenção, se ainda `WAITING`) — pago pelo aviso do gateway ou
+  substituído por uma inscrição refeita no meio do caminho, recusa ("Este
+  ingresso mudou…") e o voucher fica livre. Os checkouts ativos são lidos dentro
+  da transação (um aberto no meio do caminho também sai), e a quitação (`PAID`,
+  `CASH`) entra na mesma transação do uso; `quitarSemCobranca` depois só mata os
+  links no gateway. Compra **cancelada** com produto (grátis) não é quitada pelo
+  voucher: o estoque dela voltou, e quem reativa conferindo o estoque é o
+  checkout — o desconto fica gravado e o checkout quita. O código tem no máximo
+  64 caracteres (`ResgatarVoucherDto`).
+- **Conferir sem gastar:** `GET /events/:idEvent/users/:idUser/vouchers/:code`,
+  mesmo acesso de aplicar. Devolve `{ code, discountPercent, discountAmount }`
+  para o resumo da inscrição mostrar o desconto antes de a inscrição existir.
+  Recusa como o aplicar, e conferir um código usado ou cancelado também conta
+  tentativa de reuso.
+- **Uso único de verdade:** a marcação de uso é um `updateMany` com
+  `usedAt: null` dentro da transação do desconto; de dois pedidos simultâneos só
+  um acha o voucher livre, e o outro conta como tentativa de reuso.
+- **Limite de tentativas (22/12/2026):** conferir e aplicar passam pelo mesmo
+  freio (`FreioDeVoucher`, em `voucher.service.ts`). Cada recusa (código que
+  não existe, de outro evento, já usado ou cancelado) conta para a pessoa e
+  para o IP; com **5 recusas da pessoa** ou **30 do IP** em **15 minutos**, o
+  pedido seguinte nem consulta o banco e responde **429** "Muitos códigos de
+  voucher recusados. Tente de novo em N min." (N = até a recusa mais antiga
+  sair da janela). O acerto não conta. A vaga é reservada antes da consulta,
+  então pedidos em paralelo não passam juntos pela última. Dev e super admin
+  não são barrados (perfil lido do banco, não do token). O IP é o `req.ip`,
+  que já vem do cliente real (`trust proxy`). Teto conhecido: o freio fica na
+  memória do processo — zera quando a API reinicia e, com mais de uma réplica,
+  cada uma conta a sua; aí vira tabela ou Redis. No front, a mensagem aparece
+  no campo do voucher (resumo da inscrição) ou no aviso (Minhas inscrições),
+  sem código novo.
+
 Até nov/2026 era `discountId`, apontando para a tabela `discounts` — global,
 sem igreja, com percentual em fração (0.1). A migração
 `20261124210000_desconto_em_percentual` copiou o percentual de cada inscrição

@@ -124,6 +124,21 @@ conclusão estornava de novo.
 - intenção (`intentEventId` preenchido) paga e marcada = estorno manual pendente;
 - pagamento comum (já virou inscrição) marcado = **pago – ação necessária**.
 
+## Voucher na intenção (22/12/2026)
+
+O voucher de desconto (`docs/pagamentos.md`) vale aqui também. Sem inscrição,
+o desconto mora na intenção, em `Payment.intentDiscountPercent`, e passa para a
+inscrição na confirmação (`_registerUserInEventTx`, ramo `jaPago`).
+
+- **Tentativa refeita:** a tentativa nova do mesmo ingresso herda o desconto das
+  anteriores (o voucher é de uso único e já foi gasto). Sem isto, refazer a
+  inscrição cancelava a intenção com desconto e criava outra com o valor cheio.
+- **Nada a cobrar:** o voucher que zera a intenção confirma a vaga na hora (na
+  transação do próprio voucher). No checkout, a intenção que chega com total
+  zero é confirmada por `confirmarSemCobranca` — não há aviso do gateway que a
+  conclua.
+- Só a intenção `WAITING` recebe voucher.
+
 ## Pix estático (PayPal)
 
 Nenhum gateway confirma este Pix, então o comprovante faz esse papel:

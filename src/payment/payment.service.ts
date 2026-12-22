@@ -243,6 +243,8 @@ export function centavosACobrar(
     } | null;
     /** inscrição só com pagamento: o ingresso pedido, ainda sem inscrição */
     intentRole?: { price?: number | null } | null;
+    /** o voucher aplicado na intenção, que ainda não tem inscrição */
+    intentDiscountPercent?: number | null;
     productItems?: { unitPrice: number; quantity: number }[];
     /** diferença de troca de ingresso: cobra o `amount`, já com o desconto */
     differenceOfId?: string | null;
@@ -261,7 +263,12 @@ export function centavosACobrar(
     const preco =
       (pagamento.eventUserRole?.role ?? pagamento.intentRole)?.price ?? 0;
     if (preco > 0) ingressos += Math.round(preco * 100);
-    desconto += ((pagamento.eventUserRole?.discountPercent ?? 0) / 100) * preco;
+    desconto +=
+      ((pagamento.eventUserRole?.discountPercent ??
+        pagamento.intentDiscountPercent ??
+        0) /
+        100) *
+      preco;
 
     for (const item of pagamento.productItems ?? []) {
       if (item.unitPrice > 0) {
@@ -297,6 +304,7 @@ export async function devidoHojeDoCheckout(
         select: { discountPercent: true, role: { select: { price: true } } },
       },
       intentRole: { select: { price: true } },
+      intentDiscountPercent: true,
     },
   });
   return pagamentos.length ? centavosACobrar(pagamentos) : null;
@@ -441,9 +449,10 @@ export class PaymentService {
   /**
    * Quita sem passar pelo gateway o que o desconto zerou. Pago como o
    * ingresso gratuito (`CASH`, origem `PENDING`): a tela de detalhes segue
-   * editável, e quem deu o desconto pode desfazer.
+   * editável, e quem deu o desconto pode desfazer. Também o voucher que zera
+   * o ingresso (`VoucherService.resgatar`).
    */
-  private async quitarSemCobranca(
+  async quitarSemCobranca(
     paymentIds: string[],
     checkoutsAtivos: PaymentCheckout[],
     churchId: string,
@@ -578,12 +587,15 @@ export class PaymentService {
       const temIntencao = encontrados.some((p) => p.intentEventId);
 
       // a intenção ainda não tem inscrição: o ingresso dela é a regra pedida,
-      // e daqui para baixo ela é cobrada como qualquer ingresso (sem desconto)
+      // e daqui para baixo ela é cobrada como qualquer ingresso, com o
+      // desconto do voucher que ela guarda
       const payments = encontrados.map((p) => ({
         ...p,
         eventUserRole:
           p.eventUserRole ??
-          (p.intentRole ? { role: p.intentRole, discountPercent: null } : null),
+          (p.intentRole
+            ? { role: p.intentRole, discountPercent: p.intentDiscountPercent }
+            : null),
       }));
 
       // estornado é dinheiro devolvido: cobrar de novo seria vender outra vez
@@ -726,11 +738,11 @@ export class PaymentService {
       // recusa (mínimo R$ 10). Quita como o ingresso gratuito, e as cobranças
       // de antes, com o valor antigo, deixam de valer aqui e no gateway.
       if (centavosACobrar(unpaidPayments) === 0) {
-        return this.quitarSemCobranca(
-          unpaidPayments.map((p) => p.id),
-          activeCheckouts,
-          event.churchId,
-        );
+        const ids = unpaidPayments.map((p) => p.id);
+        // a intenção sem nada a cobrar não terá aviso do gateway: vira
+        // inscrição aqui (sem vaga, a recusa sobe e nada muda)
+        if (temIntencao) await this.inscricaoPaga.confirmarSemCobranca(ids);
+        return this.quitarSemCobranca(ids, activeCheckouts, event.churchId);
       }
 
       // se o pagamento tiver checkouts criados e ativos deve ferificar se eles estão ativos na api também

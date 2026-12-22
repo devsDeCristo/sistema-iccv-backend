@@ -907,7 +907,32 @@ export class EventService {
     // mais, e o link delas sai do ar daqui (no gateway ele vence sozinho). Se
     // um pagamento delas ainda chegar, a confirmação trata como qualquer
     // outro: inscreve se houver vaga, devolve se não.
+    //
+    // O voucher gasto numa tentativa anterior segue para a nova do mesmo
+    // ingresso: sem isto, refazer a inscrição jogava fora o desconto já pago
+    // com o código (de uso único).
+    const descontoAnterior = new Map<string, number>();
     if (opcoes.intencao) {
+      const comVoucher = await tx.payment.findMany({
+        where: {
+          userId,
+          intentEventId: eventId,
+          intentRoleId: { not: null },
+          intentDiscountPercent: { not: null },
+          status: { in: [PaymentStatus.WAITING, PaymentStatus.DECLINED] },
+        },
+        select: { intentRoleId: true, intentDiscountPercent: true },
+      });
+      for (const { intentRoleId, intentDiscountPercent } of comVoucher) {
+        descontoAnterior.set(
+          intentRoleId!,
+          Math.max(
+            descontoAnterior.get(intentRoleId!) ?? 0,
+            intentDiscountPercent!,
+          ),
+        );
+      }
+
       // só as de ingresso: a compra avulsa de produto segue valendo
       const anteriores = {
         userId,
@@ -967,13 +992,15 @@ export class EventService {
       // fica livre até o dinheiro entrar. `eventId` nulo deixa a cobrança
       // fora de toda lista e total do evento (ver `Payment.intentEventId`).
       if (opcoes.intencao && role.price > 0) {
+        const desconto = descontoAnterior.get(role.id);
         const pagamento = await tx.payment.create({
           data: {
             userId,
             intentEventId: eventId,
             intentRoleId: role.id,
             intentTermsAccepted: aceitouTermo,
-            amount: role.price,
+            intentDiscountPercent: desconto,
+            amount: valorDoIngresso(role.price, [], desconto),
             status: PaymentStatus.WAITING,
             method: PaymentMethod.OTHER,
             receivedFrom: PaymentReceived.PENDING,
@@ -1022,6 +1049,10 @@ export class EventService {
       if (jaPago) {
         // a confirmação: o pagamento que nasceu como intenção vira o da
         // inscrição, e daqui em diante é um pagamento como outro qualquer
+        const intencao = await tx.payment.findUnique({
+          where: { id: jaPago },
+          select: { intentDiscountPercent: true },
+        });
         await tx.payment.update({
           where: { id: jaPago },
           data: {
@@ -1029,8 +1060,23 @@ export class EventService {
             roleRegistrationId: role.id,
             intentEventId: null,
             intentRoleId: null,
+            intentDiscountPercent: null,
           },
         });
+        // o voucher aplicado na intenção passa para a inscrição, onde mora o
+        // desconto de todo ingresso
+        if (intencao?.intentDiscountPercent) {
+          await tx.eventOnUsersRolesRegistration.update({
+            where: {
+              userId_eventId_roleRegistrationId: {
+                userId,
+                eventId,
+                roleRegistrationId: role.id,
+              },
+            },
+            data: { discountPercent: intencao.intentDiscountPercent },
+          });
+        }
       } else {
         await tx.payment.create({
           data: {

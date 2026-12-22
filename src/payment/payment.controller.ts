@@ -36,6 +36,8 @@ import {
 } from './dto/create-payment-checkout.dto';
 import { UpdatePaymentStatusDto } from './dto/update-payment-status.dto';
 import { ListPaymentLogsDto } from './dto/list-payment-logs.dto';
+import { GerarVouchersDto, ResgatarVoucherDto } from './dto/voucher.dto';
+import { VoucherService } from './voucher.service';
 import { UpdateProductsDeliveryDto } from './dto/update-products-delivery.dto';
 import { ReviewPaymentDto } from './dto/review-payment.dto';
 import { InscricaoPagaService } from 'src/event/inscricao-paga.service';
@@ -65,6 +67,7 @@ export class PaymentController {
     private readonly paymentService: PaymentService,
     private readonly cronService: CronService,
     private readonly inscricaoPaga: InscricaoPagaService,
+    private readonly vouchers: VoucherService,
   ) {}
 
   // ===============================
@@ -256,6 +259,97 @@ export class PaymentController {
   @Post('events/:idEvent/payments/reconcile')
   reconciliarEvento(@Param('idEvent') eventId: string) {
     return this.cronService.reconciliar({ eventId });
+  }
+
+  // ===============================
+  // Vouchers de desconto
+  // ===============================
+  /** A tesouraria do evento gera, lista e cancela; ver `VoucherService` */
+  @ApiOperation({ summary: 'Vouchers de desconto do evento' })
+  @Roles(...ADMIN_AREA_ROLES)
+  @AceitaTesoureiroDoEvento()
+  @Get('events/:idEvent/vouchers')
+  listarVouchers(@Param('idEvent') eventId: string) {
+    return this.vouchers.listar(eventId);
+  }
+
+  @ApiOperation({ summary: 'Gerar vouchers de desconto de uso único' })
+  @Roles(...ADMIN_AREA_ROLES)
+  @AceitaTesoureiroDoEvento()
+  @Post('events/:idEvent/vouchers')
+  gerarVouchers(
+    @Param('idEvent') eventId: string,
+    @Body() body: GerarVouchersDto,
+    @Req() req: any,
+  ) {
+    return this.vouchers.gerar(
+      eventId,
+      body.type,
+      body.value,
+      body.quantity,
+      req.user?.userId,
+    );
+  }
+
+  @ApiOperation({ summary: 'Cancelar um voucher ainda não usado' })
+  @Roles(...ADMIN_AREA_ROLES)
+  @AceitaTesoureiroDoEvento()
+  @Patch('events/:idEvent/vouchers/:voucherId/cancel')
+  cancelarVoucher(
+    @Param('idEvent') eventId: string,
+    @Param('voucherId') voucherId: string,
+  ) {
+    return this.vouchers.cancelar(eventId, voucherId);
+  }
+
+  /**
+   * Confere o código sem gastar, para a tela de inscrição mostrar o desconto
+   * antes de a inscrição existir. Mesmo acesso de aplicar.
+   */
+  @ApiOperation({ summary: 'Conferir voucher sem usar' })
+  @Get('events/:idEvent/users/:idUser/vouchers/:code')
+  async conferirVoucher(
+    @Param('idEvent') eventId: string,
+    @Param('idUser') userId: string,
+    @Param('code') code: string,
+    @Req() req: any,
+  ) {
+    await this.paymentService.assertCanSeePayments(
+      req.user?.userId,
+      userId,
+      eventId,
+    );
+    return this.vouchers.conferir(eventId, userId, code, {
+      requesterId: req.user?.userId,
+      ip: req.ip,
+    });
+  }
+
+  /**
+   * O inscrito aplica o código num ingresso dele. Mesmo acesso de criar o
+   * checkout: a própria inscrição, ou quem administra o evento.
+   */
+  @ApiOperation({ summary: 'Aplicar voucher de desconto num ingresso' })
+  @Post('events/:idEvent/users/:idUser/vouchers')
+  @HttpCode(200)
+  async resgatarVoucher(
+    @Param('idEvent') eventId: string,
+    @Param('idUser') userId: string,
+    @Body() body: ResgatarVoucherDto,
+    @Req() req: any,
+  ) {
+    await this.paymentService.assertCanSeePayments(
+      req.user?.userId,
+      userId,
+      eventId,
+    );
+    return this.vouchers.resgatar(
+      eventId,
+      userId,
+      body.code,
+      body.roleRegistrationId,
+      { requesterId: req.user?.userId, ip: req.ip },
+    );
   }
 
   // ===============================

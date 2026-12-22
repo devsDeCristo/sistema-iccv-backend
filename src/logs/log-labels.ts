@@ -48,6 +48,7 @@ export const MODEL_LABELS: Record<string, string> = {
   EventTreasurer: 'Tesoureiro(a) do evento',
   EventAdmin: 'Admin do evento',
   UserBlock: 'Bloqueio de conta',
+  Voucher: 'Voucher de desconto',
 };
 
 /**
