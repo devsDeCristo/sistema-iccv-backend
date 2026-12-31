@@ -85,6 +85,7 @@ import { AvisoDeAcesso, avisarAcessoAoEvento } from './aviso-de-acesso';
 import {
   filtroDeEventoEmTeste,
   podeVerEventoEmTeste,
+  semVagas,
 } from './event-visibility';
 import { exigeAceiteDeTermo, idadeDoTermo } from './event-terms';
 import { certificadoParaGravar } from '../certificado/dto/configurar-certificado.dto';
@@ -1688,7 +1689,7 @@ export class EventService {
     );
   }
 
-  private handlerReturnAllEvents(events: any[]) {
+  private handlerReturnAllEvents(events: any[], emPainel: boolean) {
     function transformData(events: Event[]) {
       return events.map((event: any) => {
         const data = {
@@ -1705,6 +1706,10 @@ export class EventService {
         };
         delete data._count;
         delete data.groupRoles;
+        // "ocultar vagas" vale para o catálogo; o painel administra os números
+        if (!emPainel && event.data?.hideVacancies === true) {
+          Object.assign(data, { users: null, waitlist: null, capacity: null });
+        }
         return data;
       });
     }
@@ -3114,7 +3119,7 @@ export class EventService {
           },
         },
       })
-      .then((events) => this.handlerReturnAllEvents(events));
+      .then((events) => this.handlerReturnAllEvents(events, emPainel));
 
     return events;
   }
@@ -3159,7 +3164,7 @@ export class EventService {
           // Eventos). A tela de inscrição decide por ele se oferece
           // pagamento ou confirma direto. O nome vai no cabeçalho das
           // planilhas exportadas da página
-          church: { select: { name: true, ...SELECT_MODULOS } },
+          church: { select: { name: true, status: true, ...SELECT_MODULOS } },
           groupRoles: {
             include: {
               roles: {
@@ -3190,10 +3195,11 @@ export class EventService {
         throw new NotFoundException('Event does not exist');
       }
 
-      // ensaio de configuração: existe só para quem administra esta igreja
-      // (ou este evento)
+      // ensaio de configuração (o evento, ou a igreja inteira em implantação):
+      // existe só para quem administra esta igreja (ou este evento)
       if (
-        event.status === EventStatus.TEST &&
+        (event.status === EventStatus.TEST ||
+          event.church?.status === ChurchStatus.TEST) &&
         !podeVerEventoEmTeste(requester, event.churchId) &&
         !(requesterId && (await adminDoEvento(this.prisma, requesterId, id)))
       ) {
@@ -3254,11 +3260,15 @@ export class EventService {
         },
       };
 
-      return this.handlerReturnEvent(
+      const resposta = await this.handlerReturnEvent(
         comCobranca,
         options.embedImages ?? false,
         await this.vendidosPorVariante(id),
       );
+      const ocultarVagas =
+        (event.data as Record<string, unknown> | null)?.hideVacancies === true;
+
+      return emPainel || !ocultarVagas ? resposta : semVagas(resposta);
     } catch (error) {
       throw error;
     }
@@ -3432,6 +3442,17 @@ export class EventService {
           throw new BadRequestException('Igreja não encontrada');
         }
 
+        // a tesouraria vai junto com o evento, mas o extrato é da igreja atual:
+        // levá-lo mostraria o banco de uma igreja à outra
+        const doBanco = await this.prisma.treasuryAllocation.count({
+          where: { treasury: { eventId: id } },
+        });
+        if (doBanco) {
+          throw new ConflictException(
+            'A tesouraria deste evento tem movimentos do banco da igreja atual. Devolva-os em Tesouraria › Eventos (reabra a tesouraria, se estiver fechada) e mova o evento depois.',
+          );
+        }
+
         novaIgreja = updateEvent.churchId;
       }
     }
@@ -3598,6 +3619,16 @@ export class EventService {
         },
       }),
     );
+
+    // sem isto a igreja antiga continuava vendo os pagamentos do evento
+    if (novaIgreja) {
+      ops.push(
+        this.prisma.treasury.updateMany({
+          where: { eventId: id },
+          data: { churchId: novaIgreja },
+        }),
+      );
+    }
 
     if (updateEvent.groupRoles?.length) {
       const dbGroups = new Map(event.groupRoles.map((g) => [g.id, g]));

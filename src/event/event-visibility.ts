@@ -61,3 +61,33 @@ export function podeVerEventoEmTeste(
 
   return perfilNaIgreja(requester, churchId) === Role.ADMIN;
 }
+
+/**
+ * O evento do catálogo com "ocultar vagas" ligado: sem a capacidade nem as
+ * contagens. O grupo lotado sai com capacidade 0, e não nula, porque a tela da
+ * inscrição avisa que ali só há lista de espera.
+ */
+export function semVagas<
+  G extends {
+    capacity: number | null;
+    roles: { registered: number; waitlisted: number }[];
+  },
+  E extends { groupRoles: G[] },
+>(evento: E) {
+  return {
+    ...evento,
+    groupRoles: evento.groupRoles.map((grupo) => {
+      const inscritos = grupo.roles.reduce((n, r) => n + r.registered, 0);
+      const lotado = grupo.capacity !== null && inscritos >= grupo.capacity;
+      return {
+        ...grupo,
+        capacity: lotado ? 0 : null,
+        roles: grupo.roles.map((role) => ({
+          ...role,
+          registered: null,
+          waitlisted: null,
+        })),
+      };
+    }),
+  };
+}

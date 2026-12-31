@@ -1,5 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
 import { Role } from 'src/auth/roles';
+import { CAMPOS_DA_CONTA, CAMPOS_DA_FICHA } from './dados-sensiveis';
 import { UserService } from './user.service';
 
 /**
@@ -31,8 +32,16 @@ const alvo = {
   religion: 'Católica',
   diabetes: true,
   hypertensive: false,
-  sensitiveConsentAt: null,
+  sensitiveConsentAt: new Date('2026-01-01'),
+  emergencyContact: '11999999999',
+  notes: 'obs',
+  guardianName: 'Responsável',
   password: 'hash',
+  passwordChangedAt: new Date('2026-01-01'),
+  loginUnlockedAt: new Date('2026-01-01'),
+  passwordResetRequiredAt: new Date('2026-01-01'),
+  titheAmount: 150,
+  block: { userId: 'alvo' },
   churchRoles: [],
 };
 
@@ -85,19 +94,34 @@ describe('Cadastro de pessoas — recorte por igreja', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('tesouraria lê o cadastro, mas sem saúde e religião', async () => {
+  it('tesouraria lê o cadastro, mas sem a ficha nem os campos da conta', async () => {
     const { service } = montar(tesourariaDeA, ['A']);
     const pessoa: any = await service.findOne('alvo', 'req');
     expect(pessoa.fullName).toBe('Pessoa');
-    expect(pessoa).not.toHaveProperty('religion');
-    expect(pessoa).not.toHaveProperty('diabetes');
-    expect(pessoa).not.toHaveProperty('hypertensive');
+    for (const campo of [...CAMPOS_DA_CONTA, ...CAMPOS_DA_FICHA]) {
+      expect(pessoa).not.toHaveProperty(campo);
+    }
   });
 
-  it('admin lê o cadastro completo', async () => {
+  it('admin lê a ficha e o consentimento, mas não o dízimo nem a conta', async () => {
     const { service } = montar(adminDeA, ['A']);
     const pessoa: any = await service.findOne('alvo', 'req');
     expect(pessoa.religion).toBe('Católica');
+    // sem a data, o formulário de edição mostraria o consentimento desmarcado
+    expect(pessoa.sensitiveConsentAt).toEqual(alvo.sensitiveConsentAt);
+    for (const campo of CAMPOS_DA_CONTA) {
+      if (campo === 'sensitiveConsentAt') continue;
+      expect(pessoa).not.toHaveProperty(campo);
+    }
+  });
+
+  it('a sessão (`comBloqueio`) continua recebendo o bloqueio', async () => {
+    const { service } = montar(adminDeA, ['A']);
+    const pessoa: any = await service.findOne('alvo', undefined, {
+      comBloqueio: true,
+    });
+    expect(pessoa.block).toEqual({ userId: 'alvo' });
+    expect(pessoa).not.toHaveProperty('titheAmount');
   });
 
   it('tesouraria não troca a foto', async () => {

@@ -121,6 +121,9 @@ devolve o evento inteiro. A consulta e a resposta dela são próprias, e tudo é
 - **Grupos:** só os ativos, campo a campo (`id`, `name`, `active`, `opensAt`,
   `closesAt`, `capacity`, `roles[].registered`). O `link` do WhatsApp não sai.
   Com `hideVacancies`, a capacidade sai nula e a contagem, vazia.
+  No catálogo com login (`GET /events` e `GET /events/:id` sem `painel=true`)
+  também não saem os números (`semVagas`): contagens nulas, e a capacidade
+  nula ou `0` no grupo lotado, para a inscrição avisar da lista de espera.
 - **Nunca sai:** equipe, igreja, preços, produtos, termos, módulos ou cobrança.
 - **Só leitura:** inscrever-se, pagar e comprar continuam nas rotas autenticadas.
 
@@ -373,7 +376,7 @@ Arquivo: `src/event/event.service.ts` (método `remove`), rota
 | `GET` | `/events/insights` | `ADMIN_AREA_ROLES` (+ tesouraria) | Números agregados, recortados pelas igrejas de quem pediu. |
 | `GET` | `/public/events/:id` | **Sem login** | Página pública do evento; ver "Página pública". Fora do `EventTenantGuard`. |
 | `GET` | `/events/:id` | Qualquer autenticado | `?painel=true` restringe às igrejas administradas (fora disso, `404`); `?embedImages=true` inclui `logoBase64`/`coverBase64`, só para geração de PDF. |
-| `PUT` | `/events/:idEvent` | `ADMIN_ROLES` | Edita evento, grupos, produtos e imagens; só admin da igreja do evento (ou super admin, que também pode mover o evento de igreja). |
+| `PUT` | `/events/:idEvent` | `ADMIN_ROLES` | Edita evento, grupos, produtos e imagens; só admin da igreja do evento (ou super admin, que também pode mover o evento de igreja; a tesouraria do evento vai junto, e com movimento do banco alocado nela a mudança é recusada com `409`). |
 | `POST` | `/events/:idEvent/clonar` | `ADMIN_ROLES` | Ver seção "Clonar evento". |
 | `GET` | `/events/:idEvent/relatorio-de-inscricoes` | `ADMIN_ROLES` (+ admin do evento) | PDF; ver seção "Relatório de inscrições". |
 | `DELETE` | `/events/:idEvent` | `Role.DEV` | Ver seção "Exclusão do evento". |

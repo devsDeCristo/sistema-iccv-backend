@@ -38,7 +38,6 @@ import { alcanceDoAdminDeEvento } from 'src/auth/admin-do-evento';
 
 import {
   aplicarConsentimento,
-  CAMPOS_SENSIVEIS,
   paraLista,
   separarSensiveis,
 } from './dados-sensiveis';
@@ -527,17 +526,17 @@ export class UserService {
     });
     if (!user) return null;
 
-    // `password` fica de fora: a rota é aberta a qualquer autenticado e o hash
-    // não tem por que sair do banco.
-    const { password: _password, ...userWithoutPassword } = user;
+    // A pessoa pode ser de outra igreja (basta se inscrever num evento desta):
+    // os campos da conta, com o dízimo, não saem para ninguém por aqui. A ficha
+    // (saúde, religião, emergência) só para quem administra a pessoa (LGPD, art. 11)
+    const comFicha = await this.podeVerSensiveis(requesterId, id);
 
-    // Saúde e religião (LGPD, art. 11) só para quem administra a pessoa: o
-    // tesouraria chega ao cadastro para cobrar, e não precisa desses campos
-    if (!(await this.podeVerSensiveis(requesterId, id))) {
-      for (const campo of CAMPOS_SENSIVEIS) delete userWithoutPassword[campo];
-    }
-
-    return userWithoutPassword;
+    return {
+      ...paraLista(user, comFicha),
+      // o formulário de edição marca o consentimento por esta data
+      ...(comFicha ? { sensitiveConsentAt: user.sensitiveConsentAt } : {}),
+      ...(comBloqueio ? { block: (user as { block?: unknown }).block } : {}),
+    };
   }
 
   /**
@@ -1442,9 +1441,12 @@ export class UserService {
       }),
     ]);
 
+    // sem a capacidade: o evento pode ocultar as vagas, e nenhuma tela a lê daqui
     return {
-      present: presentGroups,
-      waitlist: waitlistGroups.map(({ link: _link, ...grupo }) => grupo),
+      present: presentGroups.map(({ capacity: _capacity, ...grupo }) => grupo),
+      waitlist: waitlistGroups.map(
+        ({ link: _link, capacity: _capacity, ...grupo }) => grupo,
+      ),
     };
   }
 }

@@ -156,9 +156,13 @@ Só admin edita. Regras em `UserService.resolveVinculos`:
 - **Quem a igreja alcança (`userChurchScope`):** quem tem vínculo de painel com ela, quem está inscrito ou na lista de espera de um evento dela, **os membros dela e quem pediu para ser membro** (`memberChurchId`/`requestedChurchId`). Os dois últimos entraram quando a tela de Usuários passou a ser só do super admin: a igreja chega numa pessoa pelos inscritos do evento e por Membros, e um membro que nunca se inscreveu em evento precisa abrir o cadastro. Vale para ler, alterar e para a lista `GET /users` (que as telas de evento usam).
 - **Quem alcança o cadastro de quem (`assertUserInScope`, `assertCanReachUser`):**
   - **ler** (`GET /users/:id`, `/users/:id/groups`): admin e tesouraria das
-    igrejas da pessoa. A tesouraria **não recebe saúde nem religião**
-    (`CAMPOS_SENSIVEIS`, LGPD art. 11); só quem é admin de uma igreja da
-    pessoa, o super admin/dev ou o próprio titular recebem;
+    igrejas da pessoa. A tesouraria **não recebe a ficha** (`CAMPOS_DA_FICHA`:
+    saúde e religião, LGPD art. 11, contato de emergência, observações e
+    responsável); só quem é admin de uma igreja da pessoa, o super admin/dev
+    ou o próprio titular recebem. Os campos da conta (`CAMPOS_DA_CONTA`, com
+    o **valor do dízimo**) não saem para ninguém por aqui: a pessoa pode ser
+    membro de outra igreja. A exceção é `sensitiveConsentAt`, que vai junto
+    com a ficha porque o formulário de edição depende dela;
   - **alterar** (`PUT /users/:id`, foto): só quem é **admin** de uma igreja
     da pessoa. Quem é admin na A e tesouraria na B não edita quem só tem
     relação com a B. Até 09/10/2026 o escopo de edição e da foto incluía as
