@@ -311,12 +311,6 @@ export class PasswordResetService {
     });
   }
 
-  /**
-   * O logo vai anexado com `cid`, como nos outros e-mails. Aqui é a versão
-   * branca: o cabeçalho destes dois e-mails é a faixa índigo da marca, e o
-   * `logo.png` original é preto — sumiria dentro dela.
-   */
-
   private async sendCodeEmail(email: string, fullName: string, code: string) {
     const html = this.mailService.loadTemplate('password-reset-code', {
       userName: escapeHtml(fullName),

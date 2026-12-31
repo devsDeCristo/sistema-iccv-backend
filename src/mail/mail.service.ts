@@ -74,22 +74,11 @@ export class MailService {
         'templates',
         `${templateName}.html`,
       );
-      // const templatePath = path.join(
-      //   __dirname,
-      //   'templates',
-      //   `${templateName}.html`,
-      // );
-      let template = fs.readFileSync(templatePath, 'utf8');
-
-      // Substitui as variáveis no template
-      Object.keys(variables).forEach((key) => {
-        template = template.replace(
-          new RegExp(`{${key}}`, 'g'),
-          variables[key],
-        );
-      });
-
-      return template;
+      // uma passada só, com função: `$&` ou `{link}` dentro de um nome saem
+      // como foram escritos
+      return fs
+        .readFileSync(templatePath, 'utf8')
+        .replace(/{(\w+)}/g, (marca, chave) => variables[chave] ?? marca);
     } catch (error) {
       this.logger.error('Erro ao carregar o template de e-mail:', error);
     }

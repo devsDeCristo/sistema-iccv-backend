@@ -13,6 +13,8 @@ import {
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { MailService } from 'src/mail/mail.service';
+import { LOGO_DO_EMAIL } from 'src/mail/logo';
+import { escapeHtml } from 'src/quadrante/quadrante-pdf';
 import { PaymentGatewayRegistry } from 'src/gateways/core/payment-gateway.registry';
 import { ehPixEstatico } from 'src/gateways/core/pix-estatico';
 import { EventService } from './event.service';
@@ -24,13 +26,6 @@ class Simulacao extends Error {}
 
 /** Intenção parada há mais que isto, paga e não confirmada, a rotina retoma */
 const PARADA_HA = 5 * 60 * 1000;
-
-const escapar = (texto: string) =>
-  texto
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 
 /**
  * Inscrição só com pagamento (`docs/inscricao-so-com-pagamento.md`).
@@ -449,20 +444,16 @@ export class InscricaoPagaService {
     await this.mail.sendMail({
       to: pessoa.email,
       subject: `Sua inscrição em ${evento.name} não foi concluída`,
-      html: `
-        <div style="font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 15px; line-height: 24px; color: #1a1a1a; max-width: 560px">
-          <p>Olá, ${escapar(pessoa.fullName)}.</p>
-          <p>Recebemos o seu pagamento para <strong>${escapar(
-            evento.name,
-          )}</strong>, mas a inscrição não pôde ser concluída: ${escapar(
-        motivo,
-      )}.</p>
-          <p>${
-            devolvido
-              ? `O valor de ${valor} foi estornado. Ele volta pela mesma forma de pagamento, no prazo do seu banco ou cartão.`
-              : `A organização do evento vai devolver o valor de ${valor}. Se precisar, fale com ela.`
-          }</p>
-        </div>`,
+      html: this.mail.loadTemplate('registration-not-completed', {
+        userName: escapeHtml(pessoa.fullName),
+        eventTitle: escapeHtml(evento.name),
+        motivo: escapeHtml(motivo),
+        valor,
+        devolucao: devolvido
+          ? `O valor de ${valor} foi estornado. Ele volta pela mesma forma de pagamento, no prazo do seu banco ou cartão.`
+          : `A organização do evento vai devolver o valor de ${valor}. Se precisar, fale com ela.`,
+      }),
+      attachments: LOGO_DO_EMAIL,
     });
   }
 

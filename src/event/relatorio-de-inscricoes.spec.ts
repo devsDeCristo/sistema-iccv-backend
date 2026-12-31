@@ -1,4 +1,5 @@
 import { emBaldes, montarRelatorio } from './relatorio-de-inscricoes';
+import { htmlDaFaixa, htmlDoRelatorio } from './relatorio-de-inscricoes-pdf';
 
 // horários em Brasília (-03:00)
 const em = (iso: string) => new Date(`${iso}-03:00`);
@@ -137,5 +138,37 @@ describe('emBaldes', () => {
     expect(b.passo).toBe(60 * MIN);
     expect(b.pontos).toHaveLength(24);
     expect(b.pico).toEqual({ inicio: em('2026-12-13T19:00:00'), total: 1 });
+  });
+});
+
+describe('PDF do relatório', () => {
+  it('escapa os nomes e separa as vagas diretas das que vieram da espera', () => {
+    const relatorio = montarRelatorio(
+      [
+        {
+          id: 'g',
+          name: '<b>Completo</b>',
+          capacity: 3,
+          opensAt: em('2026-12-09T19:30:00'),
+          closesAt: null,
+        },
+      ],
+      ['10', '20', '30'].map((s, i) => ({
+        groupId: 'g',
+        userId: s,
+        createdAt: em(`2026-12-09T19:30:${s}`),
+        waitlistedAt: i === 2 ? em('2026-12-09T19:30:25') : null,
+      })),
+      [],
+    );
+    const html = htmlDoRelatorio(relatorio, false, em('2026-12-10T08:00:00'));
+
+    expect(html).not.toContain('<b>Completo');
+    expect(html).toContain('<h2>&lt;b&gt;Completo');
+    expect(html).toContain('3 vagas · 2 diretas · 1 veio da lista de espera');
+    expect(html).toContain('width: 100%');
+    expect(
+      htmlDaFaixa({ name: '<i>Retiro</i>', periodo: '1 de junho' }),
+    ).not.toContain('<i>Retiro');
   });
 });

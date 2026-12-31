@@ -1,4 +1,5 @@
 import * as admin from 'firebase-admin';
+import * as sharp from 'sharp';
 import { BadRequestException } from '@nestjs/common';
 
 /** Mime types aceitos em upload de imagem -> extensão segura no storage */
@@ -66,16 +67,47 @@ type UploadImageResponse = {
  */
 const IMAGE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
+/** Só o que o `sharp` devolve no mesmo formato: svg e gif animado ficam como vieram */
+const REDUZIVEIS = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+
+/**
+ * A foto de celular chega com vários MB e aparece em poucos centímetros de
+ * tela: guardada inteira, travava o aparelho fraco em cada lista. O formato não
+ * muda, porque a extensão já está no caminho do arquivo.
+ */
+export async function reduzirImagem(
+  file: Pick<Express.Multer.File, 'buffer' | 'mimetype'>,
+  ladoMaximo: number,
+): Promise<Buffer> {
+  if (!REDUZIVEIS.includes(file.mimetype)) return file.buffer;
+  try {
+    const imagem = sharp(file.buffer);
+    if ((await imagem.metadata()).pages > 1) return file.buffer;
+    const reduzida = await imagem
+      .rotate()
+      .resize(ladoMaximo, ladoMaximo, {
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .toBuffer();
+    return reduzida.length < file.buffer.length ? reduzida : file.buffer;
+  } catch {
+    // o que o sharp não lê continua subindo como sempre subiu
+    return file.buffer;
+  }
+}
+
 export async function uploadImageFirebase(
   file: Express.Multer.File,
   path: string,
+  ladoMaximo = 1920,
 ): Promise<UploadImageResponse> {
   const bucket = admin.storage().bucket();
   const bucketName = bucket.name;
 
   const fileRef = bucket.file(path);
 
-  await fileRef.save(file.buffer, {
+  await fileRef.save(await reduzirImagem(file, ladoMaximo), {
     contentType: file.mimetype,
     metadata: {
       contentType: file.mimetype,

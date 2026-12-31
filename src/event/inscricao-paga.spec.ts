@@ -1,3 +1,4 @@
+import { MailService } from 'src/mail/mail.service';
 import { BadRequestException } from '@nestjs/common';
 import { PaymentStatus } from '@prisma/client';
 import { requestContext } from 'src/context/request.context';
@@ -70,7 +71,10 @@ function montar({
       .fn()
       .mockResolvedValue({ gateway: { refund }, context: 'ctx' }),
   };
-  const mail = { sendMail: jest.fn().mockResolvedValue(undefined) };
+  const mail = {
+    sendMail: jest.fn().mockResolvedValue(undefined),
+    loadTemplate: MailService.prototype.loadTemplate,
+  };
   const service = new InscricaoPagaService(
     prisma as any,
     eventos as any,

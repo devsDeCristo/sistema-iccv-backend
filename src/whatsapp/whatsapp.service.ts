@@ -241,7 +241,7 @@ class SessaoDaIgreja {
       // decifrar a nossa mensagem e os avisos de troca de chave de contato.
       shouldIgnoreJid: (jid) => !!(isJidBroadcast(jid) || isJidNewsletter(jid)),
       // nome que aparece na lista de aparelhos conectados do celular
-      browser: ['ICCV Eventos', 'Chrome', '1.0.0'],
+      browser: ['Purim', 'Chrome', '1.0.0'],
       // sem isto o sistema fica "online" e o celular deixa de notificar o dono
       markOnlineOnConnect: false,
       syncFullHistory: false,

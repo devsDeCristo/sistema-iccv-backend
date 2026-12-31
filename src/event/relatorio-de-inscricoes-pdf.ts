@@ -7,14 +7,12 @@
 
 import { misturar } from '../pdf/cores';
 import { escapeHtml } from '../pdf/escape-html';
+import { documentoPurim, FONTE, marcaPurim, ROXO, TINTA } from '../pdf/purim';
 import {
-  documentoPurim,
-  FONTE,
-  marcaPurim,
-  ROXO,
-  TINTA,
-} from '../pdf/purim';
-import { emBaldes, type Baldes, type Relatorio } from './relatorio-de-inscricoes';
+  emBaldes,
+  type Baldes,
+  type Relatorio,
+} from './relatorio-de-inscricoes';
 
 const FUSO = 'America/Sao_Paulo';
 const MINUTO = 60 * 1000;
@@ -69,11 +67,19 @@ const quandoCurto = (data: Date) =>
 
 /** "09/12", em Brasília */
 const diaCurto = (data: Date) =>
-  data.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: FUSO });
+  data.toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    timeZone: FUSO,
+  });
 
 /** "19:30", em Brasília */
 const hora = (data: Date) =>
-  data.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: FUSO });
+  data.toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: FUSO,
+  });
 
 /** "por minuto" · "a cada 2 minutos" · "por hora" · "por dia" */
 function nomeDoPasso(passo: number): string {
@@ -95,9 +101,13 @@ function intervalo(inicio: Date, passo: number): string {
   if (passo >= 7 * DIA) return `na semana de ${diaCurto(inicio)}`;
   if (passo === DIA) return `em ${diaCurto(inicio)}`;
   if (passo > DIA) {
-    return `entre ${diaCurto(inicio)} e ${diaCurto(new Date(inicio.getTime() + passo - DIA))}`;
+    return `entre ${diaCurto(inicio)} e ${diaCurto(
+      new Date(inicio.getTime() + passo - DIA),
+    )}`;
   }
-  return `entre ${hora(inicio)} e ${hora(new Date(inicio.getTime() + passo))} de ${diaCurto(inicio)}`;
+  return `entre ${hora(inicio)} e ${hora(
+    new Date(inicio.getTime() + passo),
+  )} de ${diaCurto(inicio)}`;
 }
 
 /** 45 s · 12 min · 3 h 20 min · 2 d 4 h */
@@ -120,7 +130,10 @@ const plural = (n: number, um: string, varios: string) =>
 type Pico = { inicio: Date; total: number; passo: number };
 
 const descreverPico = (pico: Pico) =>
-  `${plural(pico.total, 'inscrição', 'inscrições')} ${intervalo(pico.inicio, pico.passo)}`;
+  `${plural(pico.total, 'inscrição', 'inscrições')} ${intervalo(
+    pico.inicio,
+    pico.passo,
+  )}`;
 
 /**
  * As colunas do período (início ao fim do grupo) e, quando cada coluna passa
@@ -144,7 +157,9 @@ function escalaDoGrupo(entradas: Date[], marcos: Marcos) {
 // ------------------------------------------------------------------- gráficos
 
 const texto = (x: number, y: number, conteudo: string, atributos = '') =>
-  `<text x="${x}" y="${y}" font-size="9" fill="${CINZA}" ${atributos}>${escapeHtml(conteudo)}</text>`;
+  `<text x="${x}" y="${y}" font-size="9" fill="${CINZA}" ${atributos}>${escapeHtml(
+    conteudo,
+  )}</text>`;
 
 /**
  * Colunas no tempo. O pico é a coluna de cor viva, com o número em cima. Rótulo
@@ -185,21 +200,31 @@ function colunas(
         meio < meiaLargura
           ? [0, 'start']
           : meio > L - meiaLargura
-            ? [L, 'end']
-            : [meio, 'middle'];
+          ? [L, 'end']
+          : [meio, 'middle'];
       const rotulo =
         p.rotulo && i % passo === 0
           ? texto(xr, A - 4, p.rotulo, `text-anchor="${ancora}"`)
           : '';
       if (p.total === 0) {
-        return `<rect x="${x}" y="${base - 1}" width="${largura}" height="1" fill="#d6d6e0"/>${rotulo}`;
+        return `<rect x="${x}" y="${
+          base - 1
+        }" width="${largura}" height="1" fill="#d6d6e0"/>${rotulo}`;
       }
       const h = Math.max((p.total / maximo) * util, 1.5);
       const ehPico = i === pico;
       const numero = ehPico
-        ? `<text x="${meio}" y="${base - h - 4}" font-size="10" font-weight="600" fill="${PICO}" text-anchor="middle">${p.total}</text>`
+        ? `<text x="${meio}" y="${
+            base - h - 4
+          }" font-size="10" font-weight="600" fill="${PICO}" text-anchor="middle">${
+            p.total
+          }</text>`
         : '';
-      return `<rect x="${x}" y="${base - h}" width="${largura}" height="${h}" rx="2" fill="${ehPico ? PICO : COLUNA}"/>${numero}${rotulo}`;
+      return `<rect x="${x}" y="${
+        base - h
+      }" width="${largura}" height="${h}" rx="2" fill="${
+        ehPico ? PICO : COLUNA
+      }"/>${numero}${rotulo}`;
     })
     .join('');
 
@@ -243,25 +268,49 @@ function ritmo(entradas: Date[], marcos: Marcos, picoFino: Pico): string {
   const grade = [0, 0.5, 1]
     .map((f) => {
       const yy = base - f * altura;
-      return `<line x1="${esquerda}" x2="${L - direita}" y1="${yy}" y2="${yy}" stroke="#e7e7ee" stroke-width="1"/>${texto(esquerda - 4, yy + 3, String(Math.round(f * maximo)), 'text-anchor="end"')}`;
+      return `<line x1="${esquerda}" x2="${
+        L - direita
+      }" y1="${yy}" y2="${yy}" stroke="#e7e7ee" stroke-width="1"/>${texto(
+        esquerda - 4,
+        yy + 3,
+        String(Math.round(f * maximo)),
+        'text-anchor="end"',
+      )}`;
     })
     .join('');
 
   const totalPorExtenso = marcos.reposicoes
-    ? `${total} diretas · ${marcos.reposicoes} vieram da lista de espera`
+    ? `${plural(total, 'direta', 'diretas')} · ${plural(
+        marcos.reposicoes,
+        'veio',
+        'vieram',
+      )} da lista de espera`
     : plural(total, 'inscrição', 'inscrições');
   // com reposições, a curva termina quase no teto: os dois rótulos viram um só
   const juntos = !!marcos.teto && marcos.reposicoes > 0;
 
   const teto = marcos.teto
-    ? `<line x1="${esquerda}" x2="${L - direita}" y1="${y(marcos.teto)}" y2="${y(marcos.teto)}" stroke="${TINTA}" stroke-width="1" stroke-dasharray="4 3"/>${texto(L - direita, y(marcos.teto) - 4, `${marcos.teto} vagas${juntos ? ` · ${totalPorExtenso}` : ''}`, 'text-anchor="end" font-weight="600"')}`
+    ? `<line x1="${esquerda}" x2="${L - direita}" y1="${y(
+        marcos.teto,
+      )}" y2="${y(
+        marcos.teto,
+      )}" stroke="${TINTA}" stroke-width="1" stroke-dasharray="4 3"/>${texto(
+        L - direita,
+        y(marcos.teto) - 4,
+        `${marcos.teto} vagas${juntos ? ` · ${totalPorExtenso}` : ''}`,
+        'text-anchor="end" font-weight="600"',
+      )}`
     : '';
 
   // a ponta da curva diz quantas são: com reposições, ela não chega ao teto
   // contorno branco: o rótulo passa por cima da faixa e da linha do pico
   const ponta = juntos
     ? ''
-    : `<text x="${L - direita}" y="${y(total) - 6}" font-size="9" font-weight="600" fill="${COLUNA}" text-anchor="end" stroke="#fff" stroke-width="3" paint-order="stroke">${escapeHtml(totalPorExtenso)}</text>`;
+    : `<text x="${L - direita}" y="${
+        y(total) - 6
+      }" font-size="9" font-weight="600" fill="${COLUNA}" text-anchor="end" stroke="#fff" stroke-width="3" paint-order="stroke">${escapeHtml(
+        totalPorExtenso,
+      )}</text>`;
 
   // o pico, na coluna mais fina
   const inicioDoPico = picoFino.inicio.getTime();
@@ -272,14 +321,28 @@ function ritmo(entradas: Date[], marcos: Marcos, picoFino: Pico): string {
   const ancora =
     meio < esquerda + 140 ? 'start' : meio > L - 140 ? 'end' : 'middle';
   const pico = `
-      <rect x="${x1}" y="${topo}" width="${x2 - x1}" height="${altura}" fill="${PICO}" opacity=".16"/>
-      <line x1="${meio}" x2="${meio}" y1="${topo - 4}" y2="${base}" stroke="${PICO}" stroke-width="1"/>
-      <text x="${meio}" y="${topo - 8}" font-size="9.5" font-weight="600" fill="${PICO}" text-anchor="${ancora}">Pico: ${descreverPico(picoFino)}</text>`;
+      <rect x="${x1}" y="${topo}" width="${
+    x2 - x1
+  }" height="${altura}" fill="${PICO}" opacity=".16"/>
+      <line x1="${meio}" x2="${meio}" y1="${
+    topo - 4
+  }" y2="${base}" stroke="${PICO}" stroke-width="1"/>
+      <text x="${meio}" y="${
+    topo - 8
+  }" font-size="9.5" font-weight="600" fill="${PICO}" text-anchor="${ancora}">Pico: ${descreverPico(
+    picoFino,
+  )}</text>`;
 
   // início e fim em duas linhas de rótulo, para nunca se sobreporem
   const marco = (t: number, rotulo: string, linha: number, ancora: string) => `
-    <line x1="${x(t)}" x2="${x(t)}" y1="${topo}" y2="${base + 4 + linha * 13}" stroke="${TINTA}" stroke-width="1" stroke-dasharray="2 2"/>
-    <text x="${x(t)}" y="${base + 13 + linha * 13}" font-size="9" font-weight="600" fill="${TINTA}" text-anchor="${ancora}" dx="${ancora === 'start' ? 3 : -3}">${escapeHtml(rotulo)}</text>`;
+    <line x1="${x(t)}" x2="${x(t)}" y1="${topo}" y2="${
+    base + 4 + linha * 13
+  }" stroke="${TINTA}" stroke-width="1" stroke-dasharray="2 2"/>
+    <text x="${x(t)}" y="${
+    base + 13 + linha * 13
+  }" font-size="9" font-weight="600" fill="${TINTA}" text-anchor="${ancora}" dx="${
+    ancora === 'start' ? 3 : -3
+  }">${escapeHtml(rotulo)}</text>`;
 
   return `<svg class="grafico" viewBox="0 0 ${L} ${A}" xmlns="http://www.w3.org/2000/svg">
     ${grade}
@@ -289,7 +352,12 @@ function ritmo(entradas: Date[], marcos: Marcos, picoFino: Pico): string {
     ${ponta}
     ${pico}
     ${marco(t0, `Início · ${quandoCurto(marcos.inicio)}`, 0, 'start')}
-    ${marco(marcos.fim.getTime(), `${marcos.rotuloDoFim} · ${quandoCurto(marcos.fim)}`, 1, 'end')}
+    ${marco(
+      marcos.fim.getTime(),
+      `${marcos.rotuloDoFim} · ${quandoCurto(marcos.fim)}`,
+      1,
+      'end',
+    )}
   </svg>`;
 }
 
@@ -298,10 +366,16 @@ function ritmo(entradas: Date[], marcos: Marcos, picoFino: Pico): string {
  * cabe num dia; senão dia e hora, que ocupam mais espaço e aparecem menos.
  */
 function colunasDaEscala({ pontos, passo }: Baldes): string {
-  const ultimo = new Date(pontos[pontos.length - 1].inicio.getTime() + passo - 1);
+  const ultimo = new Date(
+    pontos[pontos.length - 1].inicio.getTime() + passo - 1,
+  );
   const numDia = diaCurto(pontos[0].inicio) === diaCurto(ultimo);
   const rotulo = (inicio: Date) =>
-    passo >= DIA ? diaCurto(inicio) : numDia ? hora(inicio) : quandoCurto(inicio);
+    passo >= DIA
+      ? diaCurto(inicio)
+      : numDia
+      ? hora(inicio)
+      : quandoCurto(inicio);
   return colunas(
     pontos.map((p) => ({ rotulo: rotulo(p.inicio), total: p.total })),
     passo < DIA && !numDia ? 8 : 12,
@@ -335,7 +409,9 @@ function graficosDoGrupo(
       zoom
         ? `<div class="bloco">
       <h3>Zoom no pico: inscrições ${nomeDoPasso(zoom.passo)}</h3>
-      <p class="legenda">A coluna de pico acima, ${escapeHtml(intervalo(geral.pico.inicio, geral.passo))}, aberta. Pico: ${escapeHtml(descreverPico(pico))}</p>
+      <p class="legenda">A coluna de pico acima, ${escapeHtml(
+        intervalo(geral.pico.inicio, geral.passo),
+      )}, aberta. Pico: ${escapeHtml(descreverPico(pico))}</p>
       ${colunasDaEscala(zoom)}
     </div>`
         : ''
@@ -343,11 +419,15 @@ function graficosDoGrupo(
 }
 
 const cartao = (rotulo: string, valor: string, classe = '') =>
-  `<div${classe && ` class="${classe}"`}><small>${rotulo}</small><strong>${escapeHtml(valor)}</strong></div>`;
+  `<div${
+    classe && ` class="${classe}"`
+  }><small>${rotulo}</small><strong>${escapeHtml(valor)}</strong></div>`;
 
 /** os números do alto da ficha: o valor grande e o resto da frase pequeno */
 const destaque = (rotulo: string, valor: string, resto = '', barra = '') =>
-  `<div class="destaque"><small>${rotulo}</small><strong>${escapeHtml(valor)}${resto && ` <em>${escapeHtml(resto)}</em>`}</strong>${barra}</div>`;
+  `<div class="destaque"><small>${rotulo}</small><strong>${escapeHtml(valor)}${
+    resto && ` <em>${escapeHtml(resto)}</em>`
+  }</strong>${barra}</div>`;
 
 // ----------------------------------------------------------------- documento
 
@@ -369,7 +449,9 @@ export function htmlDaFaixa(evento: EventoDoRelatorio): string {
     `
     <div class="faixa">
       ${marcaPurim(true)}
-      <div><b>${escapeHtml(evento.name)}</b><span>${escapeHtml(evento.periodo)}</span></div>
+      <div><b>${escapeHtml(evento.name)}</b><span>${escapeHtml(
+      evento.periodo,
+    )}</span></div>
       <strong>Inscrições</strong>
     </div>`,
   );
@@ -402,15 +484,45 @@ export function htmlDoRelatorio(
       <section class="grupo">
         <h2>${escapeHtml(g.name)}</h2>
         <div class="ficha">
-          ${destaque('Inscritos', String(g.inscritos), g.capacity ? `de ${g.capacity} vagas` : '(sem limite de vagas)')}
-          ${destaque('Ocupação', g.ocupacao === null ? '—' : porcento(g.ocupacao), '', g.ocupacao === null ? '' : `<div class="barra"><i style="width: ${Math.min(g.ocupacao * 100, 100)}%"></i></div>`)}
-          ${destaque('Tempo até esgotar', g.tempoAteEsgotarMs === null ? '—' : duracao(g.tempoAteEsgotarMs))}
+          ${destaque(
+            'Inscritos',
+            String(g.inscritos),
+            g.capacity ? `de ${g.capacity} vagas` : '(sem limite de vagas)',
+          )}
+          ${destaque(
+            'Ocupação',
+            g.ocupacao === null ? '—' : porcento(g.ocupacao),
+            '',
+            g.ocupacao === null
+              ? ''
+              : `<div class="barra"><i style="width: ${Math.min(
+                  g.ocupacao * 100,
+                  100,
+                )}%"></i></div>`,
+          )}
+          ${destaque(
+            'Tempo até esgotar',
+            g.tempoAteEsgotarMs === null ? '—' : duracao(g.tempoAteEsgotarMs),
+          )}
           ${destaque('Reposições da espera', String(g.reposicoes))}
-          ${cartao('Abertura', g.opensAt ? quando(g.opensAt) : 'Sem data (desde a criação)')}
-          ${cartao('Encerramento', g.closesAt ? quando(g.closesAt) : 'Fim do evento')}
+          ${cartao(
+            'Abertura',
+            g.opensAt ? quando(g.opensAt) : 'Sem data (desde a criação)',
+          )}
+          ${cartao(
+            'Encerramento',
+            g.closesAt ? quando(g.closesAt) : 'Fim do evento',
+          )}
           ${cartao('Primeira inscrição', quando(g.primeiraInscricao))}
           ${cartao('Última inscrição', quando(g.ultimaInscricao))}
-          ${cartao('Esgotou em', g.esgotouEm ? quando(g.esgotouEm) : g.capacity ? 'Não esgotou' : '—')}
+          ${cartao(
+            'Esgotou em',
+            g.esgotouEm
+              ? quando(g.esgotouEm)
+              : g.capacity
+              ? 'Não esgotou'
+              : '—',
+          )}
           ${cartao('Pico', escala ? descreverPico(escala.pico) : '—', 'largo')}
           ${cartao('Na lista de espera', String(g.espera))}
         </div>
@@ -457,7 +569,11 @@ export function htmlDoRelatorio(
     .nota { margin-top: 6mm; color: ${CINZA}; font-size: 8.5pt; break-inside: avoid; }`,
     `
     <h1>Relatório de inscrições</h1>
-    <p class="sobre">${todosOsGrupos ? 'Todos os grupos' : `Grupos: ${escapeHtml(grupos.map((g) => g.name).join(', '))}`}, gerado em ${quando(geradoEm)}</p>
+    <p class="sobre">${
+      todosOsGrupos
+        ? 'Todos os grupos'
+        : `Grupos: ${escapeHtml(grupos.map((g) => g.name).join(', '))}`
+    }, gerado em ${quando(geradoEm)}</p>
 
     ${secoes}
 

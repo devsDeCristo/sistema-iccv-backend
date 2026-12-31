@@ -323,3 +323,10 @@ no calendário de Brasília (`nascimentoNoFuturo`, em `src/utils/age.ts`). No
 `update` só vale quando o corpo traz `birthday`. Motivo: no celular o seletor
 de data do site abria com hoje marcado e muita gente confirmava sem escolher.
 Os cadastros que já entraram assim não foram corrigidos.
+
+## Tamanho das imagens enviadas
+
+`uploadImageFirebase` reduz a imagem antes de guardar (`reduzirImagem`, com o
+`sharp`): foto de perfil até 800 px, capa, logo e notícia até 1920 px, no mesmo
+formato e já em pé. SVG, imagem animada e arquivo que o `sharp` não abre sobem
+como vieram. As imagens enviadas antes disso continuam no tamanho original.

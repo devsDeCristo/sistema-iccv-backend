@@ -90,7 +90,7 @@ import { exigeAceiteDeTermo, idadeDoTermo } from './event-terms';
 import { certificadoParaGravar } from '../certificado/dto/configurar-certificado.dto';
 import { contaBloqueadaNaSessao } from 'src/auth/bloqueio';
 import { MailService } from 'src/mail/mail.service';
-import * as path from 'path';
+import { LOGO_DO_EMAIL } from 'src/mail/logo';
 import {
   copiarNoStorage,
   resolveDocumentExtension,
@@ -1121,11 +1121,6 @@ export class EventService {
       WAITLIST: 'LISTA DE ESPERA',
     };
 
-    const statusColors: Record<string, string> = {
-      REGISTERED: '#16a34a',
-      WAITLIST: '#ca8a04',
-    };
-
     const items = tickets
       .map((ticket) => {
         const role = rolesRegistrations.find((r) => r.id === ticket.roleId);
@@ -1137,28 +1132,29 @@ export class EventService {
         );
         const statusLabel = escapeHtml(statusMap[ticket.type] ?? ticket.type);
 
+        // o ingresso é um bilhete: corpo creme, picote e o canhoto com o status
+        const canhoto =
+          ticket.type === 'WAITLIST'
+            ? { fundo: '#edaa3b', letra: '#1f1530' }
+            : { fundo: '#1f1530', letra: '#ffffff' };
+
         return `
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 8px; border: 1px solid #eceff5; border-radius: 8px">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 8px">
           <tr>
-            <td style="padding: 14px 16px; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-                <tr>
-                  <td style="font-size: 14px; line-height: 20px; color: #1a1a1a">
-                    <strong>${groupName}</strong><br />
-                    <span style="font-size: 13px; color: #6b7280">${roleName}</span>
-                  </td>
-                  <td align="right" style="font-size: 13px; line-height: 20px">
-                    <span style="font-weight: 700; color: ${
-                      statusColors[ticket.type] ?? '#1c0f4d'
-                    }">${statusLabel}</span>
-                    ${
-                      local
-                        ? `<br /><span style="color: #6b7280">${local}</span>`
-                        : ''
-                    }
-                  </td>
-                </tr>
-              </table>
+            <td bgcolor="#fcf4e6" valign="middle" style="font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #fcf4e6; border-radius: 12px 0 0 12px; padding: 16px 20px; color: #1c1628">
+              <strong style="font-size: 14px; line-height: 20px">${groupName}</strong><br />
+              <span style="font-size: 13px; line-height: 20px; color: #564e60">${roleName}${
+          local ? `<br />${local}` : ''
+        }</span>
+            </td>
+            <td bgcolor="${
+              canhoto.fundo
+            }" width="104" align="center" valign="middle" style="font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: ${
+          canhoto.fundo
+        }; border-left: 2px dashed #fcf4e6; border-radius: 0 12px 12px 0; padding: 16px 12px; color: ${
+          canhoto.letra
+        }">
+              <strong style="font-size: 13px; line-height: 18px">${statusLabel}</strong>
             </td>
           </tr>
         </table>
@@ -1166,14 +1162,15 @@ export class EventService {
       })
       .join('');
 
-    return `<div style="margin: 0 0 20px">${items}</div>`;
+    return items;
   }
 
   /**
    * Faixa do evento, logo abaixo do cabeçalho da marca: a logo do evento sobre
-   * a capa, como o app mostra o evento na tela. Capa e logo são opcionais em
-   * `event.data`, então cada combinação tem seu próprio bloco — <img src="">
-   * vira ícone de imagem quebrada no cliente de e-mail.
+   * a capa, como o app mostra o evento na tela, e um fio na cor principal do
+   * evento. Capa e logo são opcionais em `event.data`, então cada combinação
+   * tem seu próprio bloco — <img src=""> vira ícone de imagem quebrada no
+   * cliente de e-mail.
    */
   private renderEventBanner(data: any): string {
     const rawCover = this.safeImageUrl(data?.coverUrl);
@@ -1203,26 +1200,38 @@ export class EventService {
       : '';
 
     // sem logo a capa entra como imagem de verdade: `background` em <td> é
-    // ignorado pelo Outlook desktop, e aí sobraria só a faixa índigo.
+    // ignorado pelo Outlook desktop, e aí sobraria só a faixa escura.
     const content =
       cover && !logo
         ? `<img src="${cover}" alt="" width="600" style="display: block; width: 100%; max-width: 600px; height: auto; border: 0" />`
         : logoImg;
 
     const cellStyle = cover
-      ? `background-color: #1c0f4d; background-image: url('${coverCss}'); background-size: cover; background-position: center; ${
+      ? `background-color: #1f1530; background-image: url('${coverCss}'); background-size: cover; background-position: center; ${
           logo ? 'padding: 28px 24px' : 'font-size: 0; line-height: 0'
         }`
-      : 'background-color: #1c0f4d; padding: 28px 24px; border-top: 1px solid #2c1a6b';
+      : 'background-color: #1f1530; padding: 28px 24px';
+
+    // a cor vai para dentro do style: só passa se for hexadecimal
+    const cor = /^#[0-9a-f]{6}$/i.test(data?.colors?.primary ?? '')
+      ? data.colors.primary
+      : '';
 
     return `
             <tr>
-              <td align="center" bgcolor="#1C0F4D"${
+              <td align="center" bgcolor="#1f1530"${
                 cover ? ` background="${cover}"` : ''
               } style="${cellStyle}">
                 ${content}
               </td>
-            </tr>`;
+            </tr>${
+              cor
+                ? `
+            <tr>
+              <td bgcolor="${cor}" height="5" style="background-color: ${cor}; height: 5px; font-size: 0; line-height: 0">&nbsp;</td>
+            </tr>`
+                : ''
+            }`;
   }
 
   /**
@@ -1248,29 +1257,10 @@ export class EventService {
       .join(' &middot; ');
 
     return `
-      <table
-        role="presentation"
-        width="100%"
-        cellpadding="0"
-        cellspacing="0"
-        border="0"
-        style="margin-top: 24px; border-top: 1px solid #eceff5"
-      >
-        <tr>
-          <td
-            style="
-              padding-top: 18px;
-              font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-              font-size: 13px;
-              line-height: 22px;
-              color: #6b7280;
-            "
-          >
-            ${escapeHtml(lider.fullName)} — Líder Espiritual<br />
-            ${contato}
-          </td>
-        </tr>
-      </table>`;
+      <p style="margin: 20px 0 0; font-size: 14px; line-height: 22px; color: #1c1628">
+        <strong>${escapeHtml(lider.fullName)}</strong> — Líder Espiritual<br />
+        <span style="font-size: 13px; color: #564e60">${contato}</span>
+      </p>`;
   }
 
   async sendEmailConfirmation({
@@ -1323,7 +1313,12 @@ export class EventService {
         .join(' a '),
       INSERT_TICKETS: await this.renderTickets(tickets),
       EVENT_BANNER: this.renderEventBanner(data),
-      LOCAL: escapeHtml(LOCAL),
+      // evento sem endereço preenchido não mostra a linha
+      LOCAL: LOCAL
+        ? `<p style="margin: 8px 0 0"><span style="font-size: 12px; line-height: 18px; font-weight: 600; color: #8a5a00">Local:</span><br /><span style="font-size: 14px; line-height: 22px">${escapeHtml(
+            LOCAL,
+          )}</span></p>`
+        : '',
       ASSINATURA: this.renderSignature(lider),
     };
 
@@ -1336,22 +1331,7 @@ export class EventService {
       to: user.email,
       subject: `Confirmação de inscrição no evento ${event.name}`,
       html,
-      attachments: [
-        {
-          filename: 'logo.png',
-          // versão branca: o cabeçalho é a faixa índigo da marca, e o
-          // `logo.png` original é preto — sumiria dentro dela.
-          path: path.join(
-            process.cwd(),
-            'src',
-            'mail',
-            'templates',
-            'assets',
-            'logo-branca.png',
-          ),
-          cid: 'logo',
-        },
-      ],
+      attachments: LOGO_DO_EMAIL,
     });
   }
 

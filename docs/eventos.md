@@ -283,29 +283,26 @@ evento é ignorado, e nenhum grupo válido é `400`. `ADMIN_ROLES` mais o admin
 do evento, com a igreja conferida pelo `EventTenantGuard`. Passa pela fila de
 PDFs (`naFilaDaRequisicao`, ver `docs/crachas-e-pdf.md`).
 
-O PDF (A4, cabeçalho e rodapé com número de página, nas cores do sistema:
-índigo `#1C0F4D`, azul `#2563EB` e violeta `#7C3AED` para o pico):
+O PDF (A4, no desenho do Purim: `documentoPurim`, letra Outfit embutida):
 
-- **Faixa de título:** nome do evento, período, grupos escolhidos e quando foi
-  gerado, com a logo do sistema em branco à direita. Não há visão geral do
-  evento: o relatório é por grupo.
-- **Logo:** a mesma da barra do topo do front, copiada em
-  `src/event/assets/logo-ic.svg` e embutida no HTML (o SVG não tem cor
-  própria: branco na faixa, índigo no cabeçalho de cada página). É lida de
-  `src/` em tempo de execução, como as artes do crachá, e por isso o
-  `Dockerfile` copia `src/event/assets` para a imagem. Sem o arquivo, o PDF
-  sai sem a logo, em vez de falhar.
-- **Uma seção por grupo, cada uma numa página:** ficha (inscritos e vagas,
+- **Faixa do alto em toda página:** marca Purim, nome do evento, período e
+  "Inscrições". É um PDF de uma página só (`htmlDaFaixa`), posto por baixo de
+  cada folha do relatório por `juntarSobreFundo`. O número da página fica no
+  pé, à direita.
+- **Abertura:** título, grupos escolhidos e quando foi gerado. Não há visão
+  geral do evento: o relatório é por grupo.
+- **Uma seção por grupo, cada uma numa página:** ficha, com inscritos,
+  ocupação, tempo até esgotar e reposições em destaque (inscritos e vagas,
   ocupação, abertura, encerramento, primeira e última inscrição, quando
   esgotou, tempo até esgotar, pico, reposições da espera e quantos ainda
   esperam) e os gráficos:
   - **Ritmo das inscrições:** total acumulado de inscrições diretas do início
-    ao fim, com a linha de vagas, o pico demarcado (faixa violeta, com
+    ao fim, com a linha de vagas, o pico demarcado (faixa laranja, com
     largura mínima para não sumir num período de semanas) e as linhas de
     início (abertura do grupo, ou a primeira inscrição se veio antes) e de fim
     ("Esgotou", ou a última inscrição). A ponta da curva diz quantas são
     diretas e quantas vieram da espera;
-  - **Inscrições a cada X**, com a coluna de pico em violeta. A escala muda
+  - **Inscrições a cada X**, com a coluna de pico em laranja. A escala muda
     com o período do grupo (`emBaldes`): o menor passo entre 1, 2, 5, 10, 15
     e 30 min, 1, 2, 3, 6 e 12 h, 1 e 2 dias e 1 semana que cubra do início ao
     fim em até 36 colunas. Um grupo que esgota em 1 h sai de 2 em 2 min; um

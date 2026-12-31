@@ -1,19 +1,20 @@
 import * as path from 'path';
 
 /**
- * O logo dos e-mails, anexado inline (`cid:logo`) — os modelos o referenciam
- * no cabeçalho. Num lugar só para os avisos de conta usarem o mesmo arquivo.
+ * A marca Purim dos e-mails, anexada inline (`cid:logo`) — os modelos a
+ * referenciam no cabeçalho. Já vem sobre a cor da faixa: continua legível se
+ * o aplicativo inverter as cores.
  */
 export const LOGO_DO_EMAIL = [
   {
-    filename: 'logo.png',
+    filename: 'purim.png',
     path: path.join(
       process.cwd(),
       'src',
       'mail',
       'templates',
       'assets',
-      'logo-branca.png',
+      'purim.png',
     ),
     cid: 'logo',
   },

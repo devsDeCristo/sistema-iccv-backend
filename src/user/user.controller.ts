@@ -50,6 +50,8 @@ import { AceitaAdminDoEvento } from 'src/auth/admin-do-evento';
 /** Foto de perfil: imagem comum de câmera ou celular, e nada mais */
 const TIPOS_DE_FOTO = ['image/jpeg', 'image/png', 'image/webp'];
 const FOTO_MAXIMA_BYTES = 5 * 1024 * 1024;
+/** Em pixels: sobra para a ficha aberta e para o crachá impresso */
+const LADO_DA_FOTO = 800;
 
 function conferirFoto(file?: Express.Multer.File) {
   if (!file) {
@@ -165,6 +167,7 @@ export class UserController {
     const { url } = await uploadImageFirebase(
       file,
       caminhoDaFoto(req.user.userId, file),
+      LADO_DA_FOTO,
     );
     await this.userService.setProfilePhoto(
       req.user.userId,
@@ -271,7 +274,11 @@ export class UserController {
     await this.userService.assertPodeTrocarFoto(req.user?.userId, id);
 
     // reaproveita o util para não duplicar o cacheControl e o versionamento da URL
-    const { url } = await uploadImageFirebase(file, caminhoDaFoto(id, file));
+    const { url } = await uploadImageFirebase(
+      file,
+      caminhoDaFoto(id, file),
+      LADO_DA_FOTO,
+    );
 
     await this.userService.setProfilePhoto(id, url, req.user?.userId);
     return { message: 'Foto de perfil atualizada com sucesso' };

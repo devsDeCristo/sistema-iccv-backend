@@ -9,171 +9,232 @@
     style="
       margin: 0;
       padding: 0;
-      background-color: #f1f3f9;
+      background-color: #f3eee6;
       -webkit-font-smoothing: antialiased;
     "
   >
     <table
       role="presentation"
-      width="100%"
       cellpadding="0"
       cellspacing="0"
       border="0"
-      style="background-color: #f1f3f9"
+      width="100%"
+      style="background-color: #f3eee6"
+      bgcolor="#f3eee6"
     >
       <tr>
-        <td align="center" style="padding: 32px 16px">
+        <td align="center" style="padding: 24px 12px">
           <table
             role="presentation"
-            width="600"
             cellpadding="0"
             cellspacing="0"
             border="0"
+            width="600"
             style="
               width: 100%;
               max-width: 600px;
-              border-radius: 12px;
+              border-radius: 16px;
               overflow: hidden;
             "
           >
             <tr>
               <td
+                bgcolor="#1f1530"
                 align="center"
-                bgcolor="#1C0F4D"
-                style="background-color: #1c0f4d; padding: 10px 24px"
+                style="
+                  font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+                  background-color: #1f1530;
+                  padding: 12px 24px;
+                  border-bottom: 3px solid #edaa3b;
+                "
               >
-                <!--
-                  A marca como ela aparece na barra do topo e no login: símbolo e nome
-                  lado a lado, numa linha só. Em tabela porque Outlook ignora flex —
-                  duas células no mesmo `tr` é o que alinha sem quebrar.
-                -->
-                <table
-                  role="presentation"
-                  cellpadding="0"
-                  cellspacing="0"
-                  border="0"
-                >
-                  <tr>
-                    <td valign="middle">
-                      <img
-                        src="cid:logo"
-                        width="25"
-                        height="38"
-                        alt="Igreja de Cristo Cidade Verde"
-                        style="
-                          display: block;
-                          width: 25px;
-                          height: 38px;
-                          border: 0;
-                        "
-                      />
-                    </td>
-                    <td
-                      valign="middle"
-                      style="
-                        padding-left: 8px;
-                        font-family: 'Segoe UI', Roboto, Helvetica, Arial,
-                          sans-serif;
-                        font-size: 17px;
-                        font-weight: 700;
-                        letter-spacing: -0.2px;
-                        color: #ffffff;
-                        white-space: nowrap;
-                      "
-                    >
-                      ICCV
-                      <!-- o mesmo branco a 78% da barra do topo, resolvido em hexa:
-                        parte dos clientes descarta rgba() -->
-                      <span style="font-weight: 400; color: #cdcad8"
-                        >Eventos</span
-                      >
-                    </td>
-                  </tr>
-                </table>
+                <img
+                  src="cid:logo"
+                  width="116"
+                  height="32"
+                  alt="Purim"
+                  style="
+                    display: block;
+                    border: 0;
+                    font-family: 'Segoe UI', Roboto, Helvetica, Arial,
+                      sans-serif;
+                    font-size: 18px;
+                    font-weight: 700;
+                    color: #ffffff;
+                  "
+                />
               </td>
             </tr>
-
             <tr>
               <td
-                bgcolor="#FFFFFF"
+                bgcolor="#ffffff"
                 style="
-                  background-color: #ffffff;
-                  padding: 32px 32px 24px;
                   font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-                  color: #1a1a1a;
+                  background-color: #ffffff;
+                  padding: 24px 24px 28px;
+                  color: #1c1628;
                 "
               >
                 <h1
                   style="
                     margin: 0 0 16px;
-                    font-size: 21px;
-                    font-weight: 600;
-                    color: #1c0f4d;
+                    font-size: 20px;
+                    line-height: 28px;
+                    font-weight: 700;
+                    color: #1f1530;
                   "
                 >
                   {titulo}
                 </h1>
-
-                <p style="margin: 0 0 14px; font-size: 15px; line-height: 24px">
+                <p
+                  style="
+                    margin: 0 0 12px;
+                    font-size: 14px;
+                    line-height: 22px;
+                    color: #1c1628;
+                  "
+                >
                   Olá, {userName}.
                 </p>
-                <p style="margin: 0 0 14px; font-size: 15px; line-height: 24px">
-                  {mensagem} <strong>{papel}</strong> do evento
-                  <strong>{eventName}</strong>, da {churchName}.
-                </p>
-
-                <!-- o que o papel faz: texto fixo do serviço, por papel -->
                 <table
                   role="presentation"
-                  width="100%"
                   cellpadding="0"
                   cellspacing="0"
                   border="0"
-                  style="margin: 4px 0 20px"
+                  width="320"
+                  align="center"
+                  style="width: 100%; max-width: 320px; margin: 0 auto 20px"
                 >
                   <tr>
+                    <td align="center" style="font-size: 0; line-height: 0">
+                      <table
+                        role="presentation"
+                        cellpadding="0"
+                        cellspacing="0"
+                        border="0"
+                        align="center"
+                      >
+                        <tr>
+                          <td
+                            bgcolor="#edaa3b"
+                            width="28"
+                            height="24"
+                            style="
+                              background-color: #edaa3b;
+                              font-size: 0;
+                              line-height: 0;
+                            "
+                          >
+                            &nbsp;
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr>
                     <td
-                      bgcolor="#F1F3F9"
+                      bgcolor="#1f1530"
+                      align="center"
                       style="
-                        background-color: #f1f3f9;
-                        border-left: 3px solid #3b48e3;
-                        border-radius: 6px;
-                        padding: 14px 16px;
                         font-family: 'Segoe UI', Roboto, Helvetica, Arial,
                           sans-serif;
-                        font-size: 14px;
-                        line-height: 22px;
-                        color: #2b2f3a;
+                        background-color: #1f1530;
+                        border-radius: 12px 12px 0 0;
+                        padding: 12px;
                       "
                     >
-                      {oQuePode}
+                      <table
+                        role="presentation"
+                        cellpadding="0"
+                        cellspacing="0"
+                        border="0"
+                        align="center"
+                      >
+                        <tr>
+                          <td
+                            bgcolor="#ffffff"
+                            width="48"
+                            height="8"
+                            style="
+                              background-color: #ffffff;
+                              border-radius: 4px;
+                              font-size: 0;
+                              line-height: 0;
+                            "
+                          >
+                            &nbsp;
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td
+                      bgcolor="#fcf4e6"
+                      align="center"
+                      style="
+                        font-family: 'Segoe UI', Roboto, Helvetica, Arial,
+                          sans-serif;
+                        background-color: #fcf4e6;
+                        border: 1px solid #ead9b8;
+                        border-top: 0;
+                        border-radius: 0 0 12px 12px;
+                        padding: 16px 20px 20px;
+                        color: #1c1628;
+                      "
+                    >
+                      <span style="font-size: 14px; line-height: 22px"
+                        >{mensagem}</span
+                      ><br /><strong
+                        style="
+                          font-size: 24px;
+                          line-height: 32px;
+                          color: #1f1530;
+                        "
+                        >{papel}</strong
+                      ><br /><span style="font-size: 14px; line-height: 22px"
+                        >do evento <strong>{eventName}</strong>, da
+                        {churchName}.</span
+                      >
                     </td>
                   </tr>
                 </table>
-
-                <!-- botão em tabela: é o que Outlook respeita -->
+                <p
+                  style="
+                    margin: 0 0 20px;
+                    font-size: 14px;
+                    line-height: 22px;
+                    color: #1c1628;
+                  "
+                >
+                  {oQuePode}
+                </p>
                 <table
                   role="presentation"
                   cellpadding="0"
                   cellspacing="0"
                   border="0"
-                  style="margin: 0 0 8px"
+                  style="margin: 0 0 20px"
                 >
                   <tr>
                     <td
-                      bgcolor="#3B48E3"
-                      style="background-color: #3b48e3; border-radius: 8px"
+                      bgcolor="#f26b4a"
+                      style="
+                        font-family: 'Segoe UI', Roboto, Helvetica, Arial,
+                          sans-serif;
+                        background-color: #f26b4a;
+                        border-radius: 10px;
+                      "
                     >
                       <a
                         href="{link}"
                         style="
                           display: inline-block;
-                          padding: 11px 22px;
-                          font-family: 'Segoe UI', Roboto, Helvetica, Arial,
-                            sans-serif;
-                          font-size: 15px;
-                          font-weight: 600;
-                          color: #ffffff;
+                          padding: 10px 24px;
+                          font-size: 14px;
+                          line-height: 20px;
+                          font-weight: 700;
+                          color: #16141b;
                           text-decoration: none;
                         "
                         >Abrir o painel</a
@@ -183,10 +244,10 @@
                 </table>
                 <p
                   style="
-                    margin: 12px 0 0;
+                    margin: 0 0 0px;
                     font-size: 13px;
                     line-height: 20px;
-                    color: #6b7280;
+                    color: #564e60;
                   "
                 >
                   Entre com o seu CPF e senha, ou com a sua conta Google. Se
@@ -195,23 +256,25 @@
                 </p>
               </td>
             </tr>
-
             <tr>
               <td
-                bgcolor="#FFFFFF"
+                bgcolor="#ffffff"
                 style="
-                  background-color: #ffffff;
-                  padding: 0 32px 28px;
                   font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-                  font-size: 12px;
-                  line-height: 20px;
-                  color: #9aa1ad;
-                  border-top: 1px solid #eceff5;
+                  background-color: #ffffff;
+                  border-top: 1px solid #ead9b8;
+                  padding: 16px 24px 20px;
                 "
               >
-                <p style="margin: 20px 0 0">
-                  ICCV Eventos — mensagem automática, não é necessário
-                  responder.
+                <p
+                  style="
+                    margin: 0 0 0px;
+                    font-size: 13px;
+                    line-height: 20px;
+                    color: #564e60;
+                  "
+                >
+                  Purim — mensagem automática, não é necessário responder.
                 </p>
               </td>
             </tr>

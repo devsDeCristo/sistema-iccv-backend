@@ -54,6 +54,25 @@ const CAMPOS_DA_CONTA = {
   lastUsedAt: true,
 } as const;
 
+const paragrafo = (texto: string, abaixo = 20) =>
+  `<p style="margin: 0 0 ${abaixo}px; font-size: 14px; line-height: 22px; color: #1c1628">${texto}</p>`;
+
+const fio = (largura: number, borda: string) =>
+  `<td width="${largura}"><div style="border-top: 3px ${borda}; font-size: 0; line-height: 0">&nbsp;</div></td>`;
+
+/**
+ * No e-mail, o fio entre as duas contas: pontilhado esperando o código,
+ * inteiro quando vinculada, partido quando desvinculada.
+ */
+const FIO = {
+  codigo: fio(64, 'dotted #edaa3b'),
+  vinculada: fio(64, 'solid #edaa3b'),
+  desvinculada: `${fio(20, 'solid #ead9b8')}<td width="24"></td>${fio(
+    20,
+    'solid #ead9b8',
+  )}`,
+};
+
 /**
  * Login com Google e as contas vinculadas do perfil.
  *
@@ -272,7 +291,14 @@ export class GoogleService {
     await this.enviar(user, {
       titulo: 'Código para vincular a conta Google',
       contaGoogle: conta.email,
-      mensagem: `quer ser vinculada ao seu cadastro. Para confirmar, digite o código <strong style="font-size: 18px; letter-spacing: 2px">${codigo}</strong> em Meu perfil › Segurança. Ele vale 15 minutos.`,
+      acao: 'codigo',
+      mensagem: 'quer ser vinculada ao seu cadastro.',
+      depois: `${paragrafo(
+        'Para confirmar, digite este código em Meu perfil › Segurança:',
+        12,
+      )}<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin: 0 0 20px"><tr><td bgcolor="#fcf4e6" align="center" style="font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #fcf4e6; border: 2px dashed #edaa3b; border-radius: 12px; padding: 16px 12px; font-size: 30px; line-height: 36px; font-weight: 700; letter-spacing: 5px; color: #1f1530">${codigo}</td></tr></table>${paragrafo(
+        'Ele vale 15 minutos.',
+      )}`,
       assunto: `${codigo} é o código para vincular a conta Google`,
     });
 
@@ -429,10 +455,16 @@ export class GoogleService {
     await this.enviar(pessoa, {
       titulo: `Conta Google ${acao}`,
       contaGoogle: emailDoGoogle,
+      acao,
       mensagem:
         acao === 'vinculada'
-          ? 'foi vinculada ao seu cadastro. A partir de agora ela também entra no sistema, pelo botão “Entrar com Google”.'
-          : 'foi desvinculada do seu cadastro e não entra mais no sistema. O acesso por CPF e senha continua igual.',
+          ? 'foi vinculada ao seu cadastro.'
+          : 'foi desvinculada do seu cadastro e não entra mais no sistema.',
+      depois: paragrafo(
+        acao === 'vinculada'
+          ? 'A partir de agora ela também entra no sistema, pelo botão “Entrar com Google”.'
+          : 'O acesso por CPF e senha continua igual.',
+      ),
       assunto:
         acao === 'vinculada'
           ? 'Conta Google vinculada ao seu cadastro'
@@ -442,14 +474,17 @@ export class GoogleService {
 
   /**
    * Template `google-account`, para o e-mail do cadastro. Falha de e-mail não
-   * desfaz nada: fica no log. `mensagem` entra como HTML — só texto fixo daqui.
+   * desfaz nada: fica no log. `mensagem` e `depois` entram como HTML — só texto
+   * fixo daqui.
    */
   private async enviar(
     pessoa: { email: string; fullName: string },
     dados: {
       titulo: string;
       contaGoogle: string;
+      acao: keyof typeof FIO;
       mensagem: string;
+      depois: string;
       assunto: string;
     },
   ) {
@@ -458,7 +493,9 @@ export class GoogleService {
         titulo: dados.titulo,
         userName: escapeHtml(pessoa.fullName),
         contaGoogle: escapeHtml(dados.contaGoogle),
+        FIO: FIO[dados.acao],
         mensagem: dados.mensagem,
+        DEPOIS: dados.depois,
       });
 
       await this.mailService.sendMail({

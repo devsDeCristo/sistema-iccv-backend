@@ -15,7 +15,8 @@ Arquivos: `src/mail/mail.service.ts`, `src/mail/templates/*.html`.
   `USER_CLIENT_SERVER_EMAIL`). O access token é renovado a cada envio.
 - **`loadTemplate(nome, variaveis)`:** lê o arquivo
   `src/mail/templates/<nome>.html` e substitui `{chave}` pelo valor
-  correspondente — troca de texto simples, sem engine de template.
+  correspondente, numa passada só — valor que contenha `{outra}` ou `$&` sai
+  como foi escrito. Troca de texto simples, sem engine de template.
 - **`sendMail({ to | bcc, subject, html, from, replyTo, text, attachments })`:**
   monta e envia a mensagem. `from` tem padrão fixo ("Igreja de Cristo Cidade
   Verde <...>") quando não informado; aceita `to` (um destinatário) ou `bcc`
@@ -31,17 +32,21 @@ Arquivos: `src/mail/mail.service.ts`, `src/mail/templates/*.html`.
   capturam o erro e só registram no log — inscrever alguém ou redefinir senha
   não pode falhar por causa do e-mail.
 - Há trechos de código comentado no arquivo (implementação anterior de
-  `loadTemplate`, `sendMail` e do `from` padrão) que vale limpar quando alguém
+  `sendMail` e do `from` padrão) que vale limpar quando alguém
   mexer no arquivo — não afetam o comportamento atual, mas são funcionalidade
   morta guardada em comentário.
 
 ## Cabeçalho e assinatura
 
-- **Logo:** todos os e-mails levam a logo anexada por `cid` (`cid:logo`), não
-  como URL externa — evita bloqueio de imagem remota por cliente de e-mail. É
-  sempre a versão branca (`logo-branca.png`, em `src/mail/templates/assets/`),
-  porque o cabeçalho dos templates é a faixa índigo da marca e a logo preta
-  (`logo.png`) sumiria dentro dela.
+- **Marca:** a coroa e o nome Purim numa faixa escura (`#1f1530`), anexados por
+  `cid` (`cid:logo`), não como URL externa — evita bloqueio de imagem remota.
+  É `src/mail/templates/assets/purim.png` (2 KB), já sobre a cor da faixa para
+  continuar legível se o aplicativo inverter as cores. Vem de `LOGO_DO_EMAIL`
+  (`src/mail/logo.ts`), igual em todos os envios.
+- **Desenho:** tudo em tabela, com o estilo no próprio elemento e `bgcolor`
+  junto da cor de fundo — é o que Gmail e Outlook mostram igual. Sem folha de
+  estilo, fonte baixada ou imagem de fora (só capa e logo do evento, na
+  confirmação).
 - **Assinatura do líder espiritual:** só no e-mail de confirmação de inscrição.
   Quem assina é o `spiritualLeader` vinculado à igreja do evento
   (`Church.spiritualLeaderId`, ver `docs/igrejas.md`), com nome, e-mail e
@@ -55,11 +60,12 @@ Arquivos: `src/mail/mail.service.ts`, `src/mail/templates/*.html`.
 
 | Arquivo | Usado por | Variáveis |
 | --- | --- | --- |
-| `registration-confirmation.html` | confirmação de inscrição no evento | `eventTitle`, `eventDescription`, `userName`, `eventDate`, `INSERT_TICKETS` (lista de ingressos/tipos), `EVENT_BANNER` (capa/logo do evento), `LOCAL`, `ASSINATURA` |
+| `registration-confirmation.html` | confirmação de inscrição no evento | `eventTitle`, `eventDescription`, `userName`, `eventDate`, `INSERT_TICKETS` (lista de ingressos/tipos), `EVENT_BANNER` (capa/logo do evento e o fio na cor dele), `LOCAL` (vazio sem endereço), `ASSINATURA` |
+| `registration-not-completed.html` | pagamento que chegou e não coube no evento (`InscricaoPagaService.avisarQueNaoCoube`) | `userName`, `eventTitle`, `motivo`, `valor`, `devolucao` (texto fixo: estornado, ou a organização devolve) |
 | `password-reset-code.html` | pedido de redefinição de senha (código) | `userName`, `code`, `expiraEm` |
 | `password-changed.html` | aviso de senha alterada | `userName` |
 | `email-changed.html` | aviso ao e-mail **antigo** quando outra pessoa troca o e-mail da conta (`UserService.update`) | `userName`, `novoEmail` (mascarado), `quem` |
-| `google-account.html` | código para vincular uma conta Google pelo perfil, e aviso de conta Google vinculada ou desvinculada, para o e-mail do cadastro (`GoogleService`) | `titulo`, `userName`, `contaGoogle`, `mensagem` (HTML, só texto fixo do serviço) |
+| `google-account.html` | código para vincular uma conta Google pelo perfil, e aviso de conta Google vinculada ou desvinculada, para o e-mail do cadastro (`GoogleService`) | `titulo`, `userName`, `contaGoogle`, `FIO` (o fio entre as duas contas: pontilhado, inteiro ou partido), `mensagem` e `DEPOIS` (HTML, só texto fixo do serviço) |
 | `acesso-ao-evento.html` | aviso a quem ganha um papel num evento — admin do evento ou tesoureiro(a) —, ou troca de tipo de tesoureiro (`avisarAcessoAoEvento`) | `titulo`, `userName`, `mensagem`, `papel`, `eventName`, `churchName`, `oQuePode` (HTML, só texto fixo do serviço), `link` |
 | `waiting-list-notice.html` | — | não está referenciado por nenhum serviço no código atual; o template existe mas o disparo não foi encontrado |
 
@@ -70,8 +76,8 @@ assunto `Confirmação de inscrição no evento <nome>`. Monta:
 - **Faixa do evento** (`renderEventBanner`): capa e/ou logo do evento, com
   fallback quando faltar um dos dois (imagem quebrada é evitada renderizando
   só o que existe);
-- **Ingressos** (`renderTickets`): tipo de inscrição e status, um bloco por
-  ticket;
+- **Ingressos** (`renderTickets`): um bilhete por ticket, com o grupo e o
+  tipo no corpo e o status no canhoto (roxo inscrito, dourado na espera);
 - **Local:** monta a partir dos campos livres do evento (nome do local,
   cidade/estado, bairro, endereço, CEP, número);
 - **Data:** início e fim em dd/mm/aaaa, no horário de Brasília (`pt-BR`,
@@ -93,10 +99,6 @@ Disparados por `PasswordResetService` (`src/auth/password-reset/password-reset.s
 Ambos passam por `trySend`, que engole erro de envio e só loga — a resposta ao
 front é a mesma independente de o e-mail ter saído ou não.
 
-O logo inline (`cid:logo`) dos avisos de conta vem de `LOGO_DO_EMAIL`
-(`src/mail/logo.ts`), usado pela redefinição de senha e pelo aviso de troca de
-e-mail.
-
 ### Acesso ao evento
 
 Disparado por `avisarAcessoAoEvento` (`src/event/aviso-de-acesso.ts`) quando
@@ -116,6 +118,7 @@ tinha o mesmo, não recebe nada.
 
 ## Testes
 
-Não há `*.spec.ts` em `src/mail`. O aviso de acesso ao evento tem
+`src/mail/templates.spec.ts` carrega cada gabarito (marca, nada de fora) e
+confere a troca das variáveis; `desvio-dev.spec.ts`, o `EMAIL_DEV_MODE`. O aviso de acesso ao evento tem
 `src/event/aviso-de-acesso.spec.ts`, com o `MailService` de dublê (nenhum
 e-mail sai do teste).
