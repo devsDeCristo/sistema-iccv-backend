@@ -801,7 +801,9 @@ Pagamento em dinheiro não tem comprovante. Na baixa manual (`PUT /payments/:pay
 - **O termo traz:** evento, pagador (nome e CPF), valor, data e hora da baixa, id do pagamento e os dados de quem deu baixa (nome, CPF, e-mail e celular, vindos do cadastro de quem está logado). Fecha com a declaração de que essa pessoa recebeu o valor em mãos e assume a guarda e o repasse à tesouraria.
 - **Quem deu baixa:** o controller passa `req.user.userId` para `updatePaymentStatus`.
 - **Comprovante enviado manda:** com arquivo, ou com comprovante já anexado, o termo não é gerado.
-- Gerado com `pdf-lib` (fonte Helvetica embutida), sem Chrome. Arquivos: `src/payment/termo-de-recebimento.ts`; teste em `src/payment/termo-de-recebimento.spec.ts`.
+- **Desenho:** a faixa do Purim no alto, o evento e o valor num bilhete, quem pagou → quem recebeu, a declaração e o id do pagamento no pé.
+- **Letra:** a Outfit vai embutida (`embutirLetra`, em `src/pdf/letra.ts`), só com os desenhos usados. Antes era a Helvetica padrão do PDF, que não tem "Ł" nem "Ş": um nome assim, ou com emoji, derrubava a baixa inteira. Hoje a letra que a Outfit não tem sai sem o acento ou como "?", e o emoji some (`limpar`).
+- Gerado com `pdf-lib`, sem Chrome. Arquivos: `src/payment/termo-de-recebimento.ts`; teste em `src/payment/termo-de-recebimento.spec.ts`.
 
 ## Inscrição só com pagamento (10/12/2026)
 

@@ -51,10 +51,11 @@ Regra em `QuadranteService.assertPodeVer`:
 
 ## PDF (`quadrante-pdf.ts` e `generatePdf`)
 
-- **Dois documentos juntados em um (`pdf-lib`):** a capa, sem margem nem cabeçalho, e as páginas das equipes, com cabeçalho e rodapé em todas. O motivo é técnico: o Puppeteer desenha o cabeçalho/rodapé (`headerTemplate`/`footerTemplate`) em toda página do PDF gerado, inclusive por cima de uma capa sem margem — gerar os dois documentos separados é o único jeito de a capa sair limpa.
-- **Capa:** A4 paisagem, fundo com a capa do evento (ou gradiente nas cores do evento, sem capa), logo, nome do evento, período e totais de equipes/pessoas.
-- **Páginas de equipes:** A4 paisagem, cabeçalho (logo + nome do evento + período) e rodapé (nome do evento + número de página) em todas, um cartão por pessoa com foto (ou iniciais, sem foto), nome, selo de líder quando aplicável, celular, e-mail e aniversário.
-- **Cores do evento (`paletaDoEvento`):** a paleta parte de `colors.primary`/`secondary`/`tertiary` (formato hex; azul e violeta são o padrão sem cor configurada). Cada equipe recebe uma das três cores em rodízio. Uma cor é escurecida automaticamente (`legivelNoBranco`) até garantir contraste de leitura (4,5:1) sobre fundo branco — evita, por exemplo, um amarelo da identidade do evento sumir no papel.
+- **Dois documentos juntados em um (`pdf-lib`):** a arte (`htmlDaArte`: a capa e, na segunda página, a moldura das equipes) e as páginas das equipes (`htmlDasEquipes`), só com texto e fotos. A moldura entra uma vez no arquivo e vai por baixo de cada página (`src/pdf/camadas.ts`).
+- **Capa:** A4 paisagem, com a capa do evento (sem ela, a padrão do sistema), a logo e as fitas cruzadas nas cores do evento, com o nome dele na da frente (`src/pdf/fitas.ts`, a mesma peça do crachá). Embaixo, "Quadrante", nome do evento, período, totais de equipes e pessoas e a marca do Purim. Sem logo, o nome do evento vai escrito sobre a capa.
+- **Páginas de equipes:** A4 paisagem. No alto, uma faixa com um pedaço da capa, a logo, o nome do evento e o período (`quadrante-faixa.ts`); no pé, a marca e "Página X de Y", que conta só as páginas das equipes. Cada equipe é uma pasta com aba: nome e total de pessoas, repetidos no alto da página quando ela continua na seguinte. Quatro cartões por linha: foto (ou iniciais, sem foto), nome, selo de líder, celular, e-mail e aniversário — em destaque, com "no evento", para quem faz anos nos dias dele. Equipe sem ninguém aparece só com a aba.
+- **"Página X de Y" é CSS (`@page { @bottom-right }`):** pede Chrome 131 ou mais novo; num anterior, o resto da página sai igual, sem o número.
+- **Cores do evento (`coresDasEquipes`):** as três cores de `colors` (formato hex; as do Purim sem cor configurada), uma por equipe em rodízio, na mesma ordem da tela. A cor clara demais escurece até a aba aparecer no papel, e os ícones até o contraste de leitura (4,5:1); o texto da aba é claro ou escuro conforme a cor dela.
 - **Formatação de dados:** `escapeHtml` em todo texto vindo do banco; celular formatado como `(DD) NNNNN-NNNN`; aniversário mostrado só como dia e mês (não a idade), lido em UTC porque a data é gravada à meia-noite UTC.
 
 ### Desempenho e memória
@@ -66,7 +67,8 @@ Reaproveita a mesma infraestrutura do crachá:
   do download — ver "Só hosts do storage" em `crachas-e-pdf.md`.
 - **Imagens reduzidas e embutidas (`src/pdf/imagens.ts`):** fotos de perfil, capa e logo passam pelo mesmo pipeline de download com concorrência limitada (32 simultâneos), timeout de 10s por imagem e cache em memória por URL. Um evento real com 145 fotos somando 64 MB de originais vira ~850 KB de imagens já reduzidas ao tamanho de impressão — sem isso o Chrome estourava o timeout de 30s tentando baixar tudo, ou parte dos downloads simultâneos falhava.
 - **Aquecimento (`aquecerImagens`):** disparado assim que a tela `GET` do quadrante é aberta, sem esperar a resposta — quando a pessoa clica em "Baixar PDF" as fotos já estão em cache ou a caminho.
-- **Chrome compartilhado (`src/pdf/navegador.ts`) e fonte embutida (`src/pdf/fonte.ts`):** mesmo mecanismo do crachá — ver `docs/crachas-e-pdf.md`.
+- **Capa e faixa prontas em cache (`comCache`):** centenas de inscritos baixam o mesmo quadrante; a foto da capa com as fitas e a faixa são montadas uma vez por processo.
+- **Chrome compartilhado (`src/pdf/navegador.ts`) e letra local:** mesmo mecanismo do crachá — ver `docs/crachas-e-pdf.md`.
 
 - **Fila:** a geração do PDF entra na fila única de PDFs do servidor, um de
   cada vez, com a posição informada a quem espera — ver

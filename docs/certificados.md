@@ -52,23 +52,26 @@ em minúsculas.
 
 ## O certificado
 
-A4 deitada, com cara de diploma: papel marfim, letra **Times New Roman** e uma
-moldura clássica e contida, na cor do evento (`paletaDoEvento`, a mesma do
-quadrante): filete fino por fora, o traço principal e filete fino por dentro,
-este com os cantos recortados em curva para dentro. Nos cantos, um losango
-pequeno dentro do recorte e um "L" duplo e fino logo para dentro; no meio do
-traço de cima e do de baixo, um losango entre dois pontos. A moldura é
-desenhada uma vez por documento (`<symbol>`) e cada folha a reusa, para o PDF
-de muitos não crescer a cada página.
+A4 deitada, para imprimir, com a identidade do Purim: papel marfim de ondas
+finas, a coroa clara ao fundo e uma moldura trançada em roxo e ouro, com um
+losango em cada canto. As cores são sempre as do Purim; do evento entra a logo.
+Letra Outfit, local (`src/pdf/assets`).
 
-O Chrome do servidor (Linux) não tem a Times New Roman: lá entra a **Tinos**,
-desenhada com as mesmas medidas, embutida do Google Fonts (`embutirFonte`).
+No alto, a marca do Purim e a logo do evento; "CERTIFICADO *de participação*",
+"Certificamos que **Nome** participou do evento **X**, promovido por <igreja>,
+realizado <período>, com carga horária de <carga>." No pé, a assinatura no
+centro (imagem sobre a linha, nome e cargo) e, no canto, o QR com o código, a
+data de emissão e o endereço de verificação. Com duas assinaturas cadastradas,
+saem as duas, lado a lado, à esquerda do QR; sem nenhuma, só o QR. Sem logo, só
+a marca. Layout em `certificado-pdf.ts`.
 
-Com a logo do evento em cima: "CERTIFICADO *de participação*", "Certificamos que **Nome**
-participou do evento **X**, promovido por <igreja>, realizado <período>, com
-carga horária de <carga>." Embaixo, as assinaturas (imagem sobre a linha,
-nome e cargo) e, no canto, o QR com o código, a data de emissão e o endereço
-de verificação. Layout em `certificado-pdf.ts`.
+- **O fundo sai uma vez (`htmlDoFundo`):** moldura, logos, título e assinaturas
+  são iguais em todas as folhas. São impressos numa página só, que entra uma vez
+  no arquivo e vai por baixo da folha de cada pessoa (`htmlDosCertificados`, só
+  com o que é dela) — ver `src/pdf/camadas.ts`.
+- **Logo no papel claro (`logoNoPapel`):** as logos são feitas para ir sobre a
+  capa, e a toda branca sumiria no marfim. A que é toda clara e sem fundo tem a
+  claridade invertida (branco vira preto); as outras saem como são.
 
 O período sai por extenso (`periodoPorExtenso`): "em 5 de fevereiro de 2027",
 "de 4 a 7 de fevereiro de 2027", "de 30 de janeiro a 2 de fevereiro de 2027" —
@@ -94,3 +97,5 @@ botão no ingresso.
 `certificado.spec.ts` (período por extenso, fim do evento, formato do código),
 com as regras puras em `certificado-regras.ts` — separadas do serviço para o
 teste (e o serviço de pagamentos) não carregarem o Chrome.
+`certificado-pdf.spec.ts`: o que sai no fundo e o que sai na folha da pessoa, com
+uma e com duas assinaturas.

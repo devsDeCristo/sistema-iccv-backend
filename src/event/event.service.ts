@@ -9,6 +9,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { PDFDocument } from 'pdf-lib';
 import * as sharp from 'sharp';
 import { buscarImagem, podeBaixarImagem } from 'src/common/imagem-externa';
 
@@ -43,13 +44,9 @@ import {
 } from './event-products';
 import { grupoFechado, janelaRecebida } from './event-groups';
 import { montarRelatorio } from './relatorio-de-inscricoes';
-import {
-  EventoDoRelatorio,
-  cabecalhoDoRelatorio,
-  htmlDoRelatorio,
-  rodapeDoRelatorio,
-} from './relatorio-de-inscricoes-pdf';
-import { comFonteEmbutida } from 'src/quadrante/quadrante-pdf';
+import { htmlDaFaixa, htmlDoRelatorio } from './relatorio-de-inscricoes-pdf';
+import { periodoPorExtenso } from 'src/certificado/certificado-regras';
+import { juntarSobreFundo } from 'src/pdf/camadas';
 import {
   STATUS_JA_PAGOS,
   alocacoesForaDosGrupos,
@@ -2614,40 +2611,24 @@ export class EventService {
     // sob demanda: o puppeteer é ESM e pesado, e este serviço é carregado por
     // muita coisa (inclusive os testes) que nunca gera PDF. Caminho relativo:
     // o atalho `src/` não é reescrito no import dinâmico do build
-    const { novaPagina, prepararNavegador } = await import('../pdf/navegador');
+    const { imprimir, prepararNavegador } = await import('../pdf/navegador');
     const [{ evento, todosOsGrupos, ...relatorio }] = await Promise.all([
       this.relatorioDeInscricoes(eventId, grupoIds),
       prepararNavegador(),
     ]);
-    const doPdf: EventoDoRelatorio = {
+    const doPdf = {
       name: evento.name,
-      periodo: [evento.startDate, evento.endDate]
-        .map((d) =>
-          d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }),
-        )
-        .join(' a '),
+      periodo: periodoPorExtenso(evento.startDate, evento.endDate),
     };
 
-    const page = await novaPagina();
-    let buffer: Uint8Array;
-    try {
-      await page.setContent(
-        await comFonteEmbutida(
-          htmlDoRelatorio(doPdf, relatorio, todosOsGrupos, new Date()),
-        ),
-        { waitUntil: 'load' },
-      );
-      await page.evaluate(() => document.fonts.ready);
-      buffer = await page.pdf({
-        printBackground: true,
-        preferCSSPageSize: true,
-        displayHeaderFooter: true,
-        headerTemplate: cabecalhoDoRelatorio(doPdf),
-        footerTemplate: rodapeDoRelatorio(doPdf),
-      });
-    } finally {
-      await page.close();
-    }
+    const [faixa, paginas] = await Promise.all([
+      imprimir(htmlDaFaixa(doPdf)),
+      imprimir(htmlDoRelatorio(relatorio, todosOsGrupos, new Date())),
+    ]);
+    const final = await PDFDocument.create();
+    final.setTitle(`Relatório de inscrições · ${evento.name}`);
+    const [fundo] = await final.embedPdf(faixa);
+    await juntarSobreFundo(final, fundo, paginas);
 
     const slug = evento.name
       .normalize('NFD')
@@ -2657,7 +2638,7 @@ export class EventService {
       .toLowerCase();
 
     return {
-      buffer: Buffer.from(buffer),
+      buffer: Buffer.from(await final.save()),
       fileName: `relatorio-de-inscricoes-${slug || 'evento'}.pdf`,
     };
   }
@@ -3576,6 +3557,11 @@ export class EventService {
 
     if (safeData.publicStore === undefined) {
       safeData.publicStore = dataAtual.publicStore;
+    }
+
+    // ausente religaria a exibição das vagas que a igreja mandou esconder
+    if (safeData.hideVacancies === undefined) {
+      safeData.hideVacancies = dataAtual.hideVacancies;
     }
     safeData.showQuadrante = normalizarMostrarQuadrante(safeData.showQuadrante);
 

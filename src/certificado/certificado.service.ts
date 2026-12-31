@@ -7,14 +7,14 @@ import {
 import { CheckinStatus, Prisma } from '@prisma/client';
 import { PDFDocument } from 'pdf-lib';
 import { PrismaService } from '../prisma';
-import { embutirFonte } from '../pdf/fonte';
-import { prepararImagens } from '../pdf/imagens';
-import { novaPagina, prepararNavegador } from '../pdf/navegador';
+import { juntarSobreFundo } from '../pdf/camadas';
+import { comCache, logoNoPapel, prepararImagens } from '../pdf/imagens';
+import { imprimir } from '../pdf/navegador';
 import {
   AssinaturaDoCertificado,
   CertificadoDoPdf,
   EventoDoCertificado,
-  URL_DA_FONTE_DO_CERTIFICADO,
+  htmlDoFundo,
   htmlDosCertificados,
 } from './certificado-pdf';
 import {
@@ -94,7 +94,8 @@ export class CertificadoService {
     const url = (data as Record<string, unknown> | null)?.logoUrl;
     if (typeof url !== 'string' || !url) return undefined;
     const imagens = await prepararImagens([{ url, formato: 'logo' }]);
-    return imagens.get(`logo:${url}`);
+    const logo = imagens.get(`logo:${url}`);
+    return logo && comCache(`logo-no-papel:${url}`, () => logoNoPapel(logo));
   }
 
   private async dadosDoCertificado(
@@ -105,14 +106,12 @@ export class CertificadoService {
         'O certificado deste evento não está ligado',
       );
     }
-    const data = (event.data ?? {}) as Record<string, unknown>;
     return {
       nome: event.name,
       igreja: event.church?.name ?? '',
       periodo: periodoPorExtenso(event.startDate, event.endDate),
       cargaHoraria: event.certConfig.workload,
       logo: await this.logoDoEvento(event.data),
-      colors: (data.colors ?? null) as EventoDoCertificado['colors'],
       assinaturas: (event.certConfig.signers ??
         []) as unknown as AssinaturaDoCertificado[],
       emitidoEm: hojePorExtenso(),
@@ -171,38 +170,21 @@ export class CertificadoService {
     });
   }
 
-  private async imprimir(html: string) {
-    const page = await novaPagina();
-    try {
-      await page.setContent(
-        await embutirFonte(html, URL_DA_FONTE_DO_CERTIFICADO),
-        { waitUntil: 'load' },
-      );
-      await page.evaluate(() => document.fonts.ready);
-      return await page.pdf({
-        printBackground: true,
-        preferCSSPageSize: true,
-      });
-    } finally {
-      await page.close();
-    }
-  }
-
   private async gerarCertificados(
     evento: EventoDoCertificado,
     certificados: CertificadoDoPdf[],
   ): Promise<Buffer> {
-    await prepararNavegador();
     const final = await PDFDocument.create();
     final.setTitle(`Certificados · ${evento.nome}`);
+    const [fundo] = await final.embedPdf(await imprimir(htmlDoFundo(evento)));
 
     for (let i = 0; i < certificados.length; i += POR_PARTE) {
-      const parte = await this.imprimir(
-        htmlDosCertificados(evento, certificados.slice(i, i + POR_PARTE)),
+      const parte = certificados.slice(i, i + POR_PARTE);
+      await juntarSobreFundo(
+        final,
+        fundo,
+        await imprimir(htmlDosCertificados(evento, parte)),
       );
-      const doc = await PDFDocument.load(parte);
-      const paginas = await final.copyPages(doc, doc.getPageIndices());
-      paginas.forEach((pagina) => final.addPage(pagina));
     }
 
     return Buffer.from(await final.save());

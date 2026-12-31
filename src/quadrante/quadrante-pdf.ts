@@ -1,15 +1,27 @@
 /**
  * Layout do PDF do quadrante.
  *
- * Sai em dois documentos que o serviço junta depois: a capa, sem margem nem
- * cabeçalho, e as páginas das equipes, com cabeçalho e rodapé em todas. O Chrome
- * desenha o cabeçalho do Puppeteer em toda página, inclusive por cima de uma
- * capa sem margem — gerar separado é o único jeito de a capa sair limpa.
+ * Sai em dois documentos que o serviço junta depois: a arte (a capa e, na
+ * segunda página, a moldura das equipes) e as páginas das equipes, só com o
+ * texto e as fotos. A moldura entra uma vez no arquivo e vai por baixo de cada
+ * página — ver `src/pdf/camadas.ts`.
  *
  * Tudo aqui é HTML em texto: o que vem do banco passa por `escapeHtml`.
  */
 
-import { embutirFonte, linkDaFonte } from '../pdf/fonte';
+import {
+  contraste,
+  CoresDoEvento,
+  ehHex,
+  escurecerNoBranco,
+  luminancia,
+  misturar,
+} from '../pdf/cores';
+import { escapeHtml } from '../pdf/escape-html';
+import { ModeloDeFitas, nomeNaFita } from '../pdf/fitas';
+import { documentoPurim, FONTE, marcaPurim, TINTA } from '../pdf/purim';
+
+export { escapeHtml };
 
 export interface PessoaDoPdf {
   id: string;
@@ -31,26 +43,10 @@ export interface EquipeDoPdf {
 export interface EventoDoPdf {
   name: string;
   periodo: string;
-  /** data URIs já reduzidos, ou ausentes */
-  logo?: string;
-  /** a mesma logo, na altura do cabeçalho — ver `quadrante-images.ts` */
-  logoDoCabecalho?: string;
-  capa?: string;
-  colors: { primary?: string; secondary?: string; tertiary?: string } | null;
-}
-
-export function escapeHtml(value: unknown): string {
-  return String(value ?? '').replace(
-    /[&<>"']/g,
-    (char) =>
-      ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;',
-      })[char] ?? char,
-  );
+  startDate: Date;
+  endDate: Date;
+  temLogo: boolean;
+  colors: CoresDoEvento;
 }
 
 // ---------------------------------------------------------------- formatação
@@ -67,9 +63,8 @@ function formatarAniversario(valor: Date): string {
 
 function formatarCelular(valor = ''): string {
   const d = valor.replace(/\D/g, '');
-  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
-  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
-  return valor;
+  if (d.length !== 10 && d.length !== 11) return valor;
+  return `(${d.slice(0, 2)}) ${d.slice(2, -4)}-${d.slice(-4)}`;
 }
 
 function iniciais(nome: string): string {
@@ -80,444 +75,335 @@ function iniciais(nome: string): string {
   ).toUpperCase();
 }
 
+const contar = (n: number, um: string, varios: string) =>
+  `${n} ${n === 1 ? um : varios}`;
+
+const diaEMes = (data: Date) => `${data.getUTCMonth()}-${data.getUTCDate()}`;
+
+/** Os dias do evento, sem o ano: quem faz aniversário neles ganha destaque */
+export function diasDoEvento(inicio: Date, fim: Date): Set<string> {
+  const dias = new Set<string>();
+  const dia = new Date(inicio);
+  // em um ano todos os dias já entraram
+  for (let i = 0; i < 366 && dia <= fim; i++) {
+    dias.add(diaEMes(dia));
+    dia.setUTCDate(dia.getUTCDate() + 1);
+  }
+  return dias;
+}
+
 // ---------------------------------------------------------------------- cores
 
-const AZUL_VIVO = '#2563EB';
-const VIOLETA_VIVO = '#7C3AED';
-
-function ehHex(valor?: string): valor is string {
-  return !!valor && /^#[0-9a-fA-F]{6}$/.test(valor);
-}
-
-function rgb(hex: string): [number, number, number] {
-  const n = parseInt(hex.slice(1), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-function hex([r, g, b]: number[]): string {
-  return `#${[r, g, b]
-    .map((c) => Math.round(Math.max(0, Math.min(255, c))).toString(16).padStart(2, '0'))
-    .join('')}`;
-}
-
-/** Mistura `cor` com `outra`; `peso` é quanto de `outra` entra (0 a 1). */
-export function misturar(cor: string, outra: string, peso: number): string {
-  const a = rgb(cor);
-  const b = rgb(outra);
-  return hex(a.map((c, i) => c + (b[i] - c) * peso));
-}
-
-function luminancia(cor: string): number {
-  const [r, g, b] = rgb(cor).map((c) => {
-    const s = c / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
+/** Sem cores no evento, as do Purim */
+const CORES_DO_PURIM = ['#eeaa3e', '#6b3a8c', '#e8674f'];
 
 /**
- * A cor escurecida até dar para ler sobre branco (4,5:1). A paleta sai da logo
- * e da capa, e um amarelo cru some no papel.
+ * As três cores do evento, uma por equipe em rodízio, na mesma ordem da tela.
+ * A paleta sai da logo e da capa: a cor clara demais escurece até a aba
+ * aparecer no papel, e mais um tanto até dar para ler nela.
  */
-function legivelNoBranco(cor: string): string {
-  let tom = cor;
-  for (let passo = 1; passo <= 9 && 1.05 / (luminancia(tom) + 0.05) < 4.5; passo++) {
-    tom = misturar(cor, '#000000', passo * 0.1);
-  }
-  return tom;
-}
+export function coresDasEquipes(colors: CoresDoEvento) {
+  const primaria = colors?.primary;
+  const cores = ehHex(primaria)
+    ? [primaria, colors!.secondary, colors!.tertiary].map((cor) =>
+        ehHex(cor) ? cor : primaria,
+      )
+    : CORES_DO_PURIM;
 
-interface CorDaEquipe {
-  /** texto e detalhes finos: já legível sobre branco */
-  forte: string;
-  /** fundo de etiqueta e de foto vazia */
-  suave: string;
-  /** borda do cartão de líder e faixa lateral */
-  media: string;
-}
-
-export function paletaDoEvento(colors: EventoDoPdf['colors']) {
-  const primaria = ehHex(colors?.primary) ? colors!.primary! : AZUL_VIVO;
-  const secundaria = ehHex(colors?.secondary)
-    ? colors!.secondary!
-    : ehHex(colors?.primary)
-      ? primaria
-      : VIOLETA_VIVO;
-  const terciaria = ehHex(colors?.tertiary) ? colors!.tertiary! : primaria;
-
-  // suave e média saem do tom já legível, e não da cor crua: uma cor clara da
-  // paleta clareada mais ainda vira branco, e a etiqueta some no papel
-  const porEquipe: CorDaEquipe[] = [primaria, secundaria, terciaria].map((cor) => {
-    const forte = legivelNoBranco(cor);
+  return cores.map((cor) => {
+    const aba = escurecerNoBranco(cor, 1.7);
+    const clarear = (peso: number) => misturar(aba, '#ffffff', peso);
     return {
-      forte,
-      suave: misturar(forte, '#ffffff', 0.86),
-      media: misturar(forte, '#ffffff', 0.45),
+      aba,
+      naAba:
+        contraste(aba, TINTA) >= contraste(aba, '#ffffff') ? TINTA : '#fff',
+      icone: escurecerNoBranco(aba, 4.5),
+      fundo: clarear(luminancia(aba) < 0.06 ? 0.91 : 0.87),
+      borda: clarear(0.5),
+      semFoto: clarear(0.72),
     };
   });
-
-  return {
-    primaria,
-    primariaForte: legivelNoBranco(primaria),
-    secundaria,
-    daEquipe: (indice: number) => porEquipe[indice % porEquipe.length],
-  };
 }
 
 // --------------------------------------------------------------------- ícones
 
 const ICONES = {
   celular:
-    'M15.5 1h-8C6.12 1 5 2.12 5 3.5v17C5 21.88 6.12 23 7.5 23h8c1.38 0 2.5-1.12 2.5-2.5v-17C18 2.12 16.88 1 15.5 1m-4 21c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5m4.5-4H7V4h9z',
+    '<rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M10.5 18.3h3"/>',
   email:
-    'M22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2zm-2 0-8 5-8-5zm0 12H4V8l8 5 8-5z',
-  bolo: 'M12 6c1.11 0 2-.9 2-2 0-.38-.1-.73-.29-1.03L12 0l-1.71 2.97c-.19.3-.29.65-.29 1.03 0 1.1.9 2 2 2m6 3h-5V7h-2v2H6c-1.66 0-3 1.34-3 3v9c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-9c0-1.66-1.34-3-3-3m1 11H5v-3c.9-.01 1.76-.37 2.4-1.01l1.09-1.07 1.07 1.07c1.31 1.31 3.59 1.3 4.89 0l1.08-1.07 1.07 1.07c.64.64 1.5 1 2.4 1.01zm0-4.5c-.51-.01-.99-.2-1.35-.57l-2.13-2.13-2.14 2.13c-.74.74-2.03.74-2.77 0L8.48 12.8l-2.14 2.13c-.35.36-.83.56-1.34.57V12c0-.55.45-1 1-1h12c.55 0 1 .45 1 1z',
-  estrela:
-    'm12 17.27 4.15 2.51c.76.46 1.69-.22 1.49-1.08l-1.1-4.72 3.67-3.18c.67-.58.31-1.68-.57-1.75l-4.83-.41-1.89-4.46c-.34-.81-1.5-.81-1.84 0L9.19 8.63l-4.83.41c-.88.07-1.24 1.17-.57 1.75l3.67 3.18-1.1 4.72c-.2.86.73 1.54 1.49 1.08z',
+    '<rect x="2.5" y="5" width="19" height="14" rx="2.2"/><path d="m3 7 9 6.5L21 7"/>',
+  bolo: '<path d="M4 21v-7.5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2V21M2.5 21h19M4 16.5c2.7 2 5.3 2 8 0 2.7 2 5.3 2 8 0M12 11.5V7.5M12 4.7v.1"/>',
 };
 
-function icone(nome: keyof typeof ICONES): string {
-  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONES[nome]}" fill="currentColor"/></svg>`;
-}
+/** Cada ícone uma vez no documento; os cartões o chamam por `<use>` */
+const SIMBOLOS = `<svg width="0" height="0" style="position:absolute">${Object.entries(
+  ICONES,
+)
+  .map(
+    ([nome, desenho]) =>
+      `<symbol id="${nome}" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${desenho}</g></symbol>`,
+  )
+  .join(
+    '',
+  )}<symbol id="estrela" viewBox="0 0 24 24"><path fill="currentColor" d="m12 2 3 6.5 7 .8-5.2 4.8 1.4 7L12 17.6 5.8 21.1l1.4-7L2 9.3l7-.8z"/></symbol></svg>`;
 
-// ----------------------------------------------------------------------- base
+const icone = (nome: keyof typeof ICONES | 'estrela') =>
+  `<svg class="icone"><use href="#${nome}"/></svg>`;
 
-/** Arredondada como a tela; se o Google Fonts não responder, cai na Helvetica. */
-const FONTE = `'Nunito', 'Helvetica Neue', Helvetica, Arial, sans-serif`;
-const URL_DA_FONTE =
-  'https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=block';
-export const LINK_DA_FONTE = linkDaFonte(URL_DA_FONTE);
+// ------------------------------------------------------------ capa e moldura
 
-/** Troca o `<link>` da Nunito pela fonte embutida — ver `src/pdf/fonte.ts` */
-export function comFonteEmbutida(html: string): Promise<string> {
-  return embutirFonte(html, URL_DA_FONTE);
-}
+export const FITAS_DO_QUADRANTE: ModeloDeFitas = {
+  arte: 'fitas-quadrante',
+  largura: 297,
+  altura: 210,
+  pixels: [2000, 1414],
+  qualidade: 78,
+  alturaDaCapa: 150,
+  logo: { x: 148.5, y: 58, largura: 150, altura: 78 },
+  fita: { x: 118, y: 126, inclinacao: -0.05 },
+  letra: { tamanho: 5.5, espaco: 0.2 },
+};
 
-function documento(estilo: string, corpo: string): string {
-  return `<!DOCTYPE html>
-<html lang="pt-BR">
-  <head>
-    <meta charset="utf-8" />
-    ${LINK_DA_FONTE}
-    <style>
-      * { box-sizing: border-box; }
-      html, body { margin: 0; }
-      body {
-        font-family: ${FONTE};
-        color: #1d1d27;
-        -webkit-print-color-adjust: exact;
-        print-color-adjust: exact;
-      }
-      ${estilo}
-    </style>
-  </head>
-  <body>${corpo}</body>
-</html>`;
-}
-
-// ----------------------------------------------------------------------- capa
-
-export function htmlDaCapa(
+/**
+ * Duas páginas: a capa e a moldura das equipes.
+ *
+ * @param fotos já montadas: a capa com as fitas (`fotoComFitas`) e a faixa do
+ * alto das páginas (`faixaDaCapa`), as duas com a logo do evento
+ */
+export function htmlDaArte(
   evento: EventoDoPdf,
   totais: { equipes: number; pessoas: number },
+  fotos: { capa: string; faixa: string },
 ): string {
-  const paleta = paletaDoEvento(evento.colors);
-  const fundoSemImagem = `linear-gradient(135deg, ${misturar(
-    paleta.primaria,
-    '#000000',
-    0.45,
-  )}, ${misturar(paleta.secundaria, '#000000', 0.25)})`;
+  const nome = escapeHtml(evento.name);
+  const tamanho = evento.name.length;
+  const total = (n: number, um: string, varios: string) =>
+    `<div><b>${n}</b>${n === 1 ? um : varios}</div>`;
 
-  const estilo = `
-    @page { size: A4 landscape; margin: 0; }
-    .capa {
-      position: relative;
-      width: 297mm;
-      height: 210mm;
-      overflow: hidden;
-      color: #fff;
-      background: ${fundoSemImagem};
-      display: flex;
-      flex-direction: column;
-      justify-content: flex-end;
-      padding: 22mm 24mm;
+  return documentoPurim(
+    `
+    @page { size: 297mm 210mm; margin: 0; }
+    .pagina {
+      position: relative; width: 297mm; height: 210mm;
+      overflow: hidden; break-after: page;
     }
-    .capa-fundo {
-      position: absolute; inset: 0;
-      width: 100%; height: 100%;
-      object-fit: cover;
-    }
-    /* mesmo tratamento da página do evento: foto assentada por um véu escuro,
-       mais fechado embaixo, onde fica o texto */
-    .capa-veu {
-      position: absolute; inset: 0;
-      background:
-        linear-gradient(180deg, rgba(0,0,0,.15) 0%, rgba(0,0,0,.35) 45%, rgba(0,0,0,.78) 100%);
-    }
-    .capa-conteudo { position: relative; }
-    .capa-logo {
-      display: block;
-      max-width: 90mm;
-      max-height: 45mm;
-      object-fit: contain;
-      margin-bottom: 8mm;
-      filter: drop-shadow(0 4px 14px rgba(0,0,0,.5));
-    }
-    .capa-selo {
-      display: inline-block;
-      padding: 1.2mm 3.5mm;
-      border-radius: 99px;
-      border: 1px solid rgba(255,255,255,.4);
-      background: rgba(255,255,255,.16);
-      font-size: 9pt;
-      font-weight: 800;
-      letter-spacing: .14em;
-      text-transform: uppercase;
-      margin-bottom: 4mm;
-    }
-    .capa-nome {
-      margin: 0;
-      font-size: 34pt;
-      font-weight: 800;
-      line-height: 1.05;
-      letter-spacing: -.01em;
-      max-width: 220mm;
-      text-shadow: 0 2px 18px rgba(0,0,0,.45);
-    }
-    .capa-rodape {
-      display: flex;
-      gap: 3mm;
-      margin-top: 7mm;
-      font-size: 11pt;
-      font-weight: 600;
-    }
-    .capa-rodape span {
-      padding: 1.5mm 4mm;
-      border-radius: 99px;
-      background: rgba(0,0,0,.28);
-      border: 1px solid rgba(255,255,255,.22);
-    }
-    .capa-faixa {
-      position: absolute; left: 0; right: 0; bottom: 0; height: 3mm;
-      background: linear-gradient(90deg, ${paleta.primaria}, ${paleta.secundaria});
-    }`;
+    .pagina:last-child { break-after: auto; }
+    .foto, .na-fita { position: absolute; inset: 0; width: 100%; height: 100%; }
 
-  const corpo = `
-    <section class="capa">
-      ${evento.capa ? `<img class="capa-fundo" src="${evento.capa}" alt="" />` : ''}
-      ${evento.capa ? '<div class="capa-veu"></div>' : ''}
-      <div class="capa-conteudo">
-        ${evento.logo ? `<img class="capa-logo" src="${evento.logo}" alt="" />` : ''}
-        <div class="capa-selo">Quadrante</div>
-        <h1 class="capa-nome">${escapeHtml(evento.name)}</h1>
-        <div class="capa-rodape">
-          <span>${escapeHtml(evento.periodo)}</span>
-          <span>${totais.equipes} ${totais.equipes === 1 ? 'equipe' : 'equipes'}</span>
-          <span>${totais.pessoas} ${totais.pessoas === 1 ? 'pessoa' : 'pessoas'}</span>
-        </div>
+    .no-lugar-da-logo {
+      position: absolute; left: 30mm; right: 30mm; top: 15mm; height: 92mm;
+      display: grid; place-items: center; text-align: center;
+      color: #fff; font-weight: 600; line-height: 1.1; letter-spacing: -.01em;
+      text-wrap: balance; overflow-wrap: anywhere;
+    }
+    .titulo { position: absolute; left: 22mm; top: 153mm; max-width: 170mm; }
+    .titulo div { font-size: 30pt; font-weight: 600; line-height: 1.1; letter-spacing: -.01em; }
+    .titulo h1 { margin: 2mm 0 0; font-size: 15pt; font-weight: 600; line-height: 1.25; text-wrap: balance; }
+    .titulo p { margin: 1mm 0 0; font-size: 12.5pt; line-height: 1.4; color: #564e60; }
+    .totais {
+      position: absolute; right: 22mm; top: 154mm;
+      display: flex; gap: 12mm; text-align: right;
+      font-size: 12.5pt; color: #564e60;
+    }
+    .totais b { display: block; font-size: 30pt; line-height: 1.1; font-weight: 600; color: ${TINTA}; }
+    .capa .purim { position: absolute; right: 22mm; bottom: 12mm; width: 16.92mm; opacity: .5; }
+
+    .faixa { position: absolute; left: 0; top: 0; width: 297mm; height: 15mm; }
+    .linha { position: absolute; left: 0; top: 15mm; width: 297mm; height: 1.2mm; background: ${
+      coresDasEquipes(evento.colors)[0].aba
+    }; }
+    .na-faixa {
+      position: absolute; left: ${
+        evento.temLogo ? 60 : 10
+      }mm; right: 10mm; top: 0; height: 15mm;
+      display: flex; align-items: center; justify-content: space-between; gap: 8mm;
+      color: #fff; font-size: 8.5pt; line-height: 1.25;
+    }
+    .na-faixa b { display: block; font-size: 10.5pt; font-weight: 600; }
+    .na-faixa strong { font-size: 12pt; font-weight: 600; }
+    .moldura .purim { position: absolute; left: 10mm; bottom: 3.7mm; width: 14.76mm; opacity: .75; }`,
+    `
+    <section class="pagina capa">
+      <img class="foto" src="${fotos.capa}" alt="" />
+      ${nomeNaFita(FITAS_DO_QUADRANTE, evento.name, evento.colors)}
+      ${
+        evento.temLogo
+          ? ''
+          : `<div class="no-lugar-da-logo" style="font-size:${
+              tamanho > 60 ? 34 : tamanho > 30 ? 44 : 58
+            }pt"><span>${nome}</span></div>`
+      }
+      <div class="titulo">
+        <div>Quadrante</div>
+        <h1>${nome}</h1>
+        <p>${escapeHtml(evento.periodo)}</p>
       </div>
-      <div class="capa-faixa"></div>
-    </section>`;
-
-  return documento(estilo, corpo);
+      <div class="totais">
+        ${total(totais.equipes, 'equipe', 'equipes')}
+        ${total(totais.pessoas, 'pessoa', 'pessoas')}
+      </div>
+      ${marcaPurim()}
+    </section>
+    <section class="pagina moldura">
+      <img class="faixa" src="${fotos.faixa}" alt="" />
+      <div class="linha"></div>
+      <div class="na-faixa">
+        <div><b>${nome}</b>${escapeHtml(evento.periodo)}</div>
+        <strong>Quadrante</strong>
+      </div>
+      ${marcaPurim()}
+    </section>`,
+  );
 }
 
 // -------------------------------------------------------------------- equipes
 
-function htmlDoCartao(pessoa: PessoaDoPdf): string {
+const POR_LINHA = 4;
+
+function htmlDoCartao(pessoa: PessoaDoPdf, diasDoEvento: Set<string>): string {
   const lider = pessoa.roleTeam === 'LEADER';
-  const foto = pessoa.profilePhotoUrl
-    ? `<img src="${pessoa.profilePhotoUrl}" alt="" />`
-    : `<span>${escapeHtml(iniciais(pessoa.fullName))}</span>`;
+  const noEvento = diasDoEvento.has(diaEMes(new Date(pessoa.birthday)));
+  const email = pessoa.email ?? '';
 
   return `
     <article class="cartao${lider ? ' lider' : ''}">
-      <div class="foto">${foto}</div>
+      <div class="foto">
+        ${
+          pessoa.profilePhotoUrl
+            ? `<img src="${pessoa.profilePhotoUrl}" alt="" />`
+            : `<div>${escapeHtml(iniciais(pessoa.fullName))}</div>`
+        }
+        ${lider ? `<span class="selo">${icone('estrela')}Líder</span>` : ''}
+      </div>
       <div class="dados">
-        <div class="nome">${escapeHtml(pessoa.fullName)}</div>
-        ${lider ? `<div class="selo-lider">${icone('estrela')}Líder</div>` : ''}
-        <div class="linhas">
-          <div class="linha">${icone('celular')}<span>${escapeHtml(
-            formatarCelular(pessoa.cellphone),
-          )}</span></div>
-          <div class="linha">${icone('email')}<span>${escapeHtml(pessoa.email)}</span></div>
-          <div class="linha">${icone('bolo')}<span>${escapeHtml(
-            formatarAniversario(pessoa.birthday),
-          )}</span></div>
-        </div>
+        <b>${escapeHtml(pessoa.fullName)}</b>
+        ${
+          pessoa.cellphone
+            ? `<p>${icone('celular')}<span>${escapeHtml(
+                formatarCelular(pessoa.cellphone),
+              )}</span></p>`
+            : ''
+        }
+        <p${email.length > 27 ? ' class="comprido"' : ''}>${icone(
+    'email',
+  )}<span>${escapeHtml(email).replace('@', '<wbr>@')}</span></p>
+        <p${noEvento ? ' class="no-evento"' : ''}>${icone(
+    'bolo',
+  )}<span>${escapeHtml(formatarAniversario(pessoa.birthday))}${
+    noEvento ? ', no evento' : ''
+  }</span></p>
       </div>
     </article>`;
 }
 
-export function htmlDasEquipes(evento: EventoDoPdf, equipes: EquipeDoPdf[]): string {
-  const paleta = paletaDoEvento(evento.colors);
+/**
+ * Cada equipe é uma tabela, com a aba no cabeçalho e uma linha de cartões por
+ * linha: é a tabela que faz o Chrome repetir a aba sozinho quando a equipe
+ * vira a página, e o `tfoot` que fecha a pasta no pé de cada uma.
+ */
+export function htmlDasEquipes(
+  evento: EventoDoPdf,
+  equipes: EquipeDoPdf[],
+): string {
+  const cores = coresDasEquipes(evento.colors);
+  const dias = diasDoEvento(evento.startDate, evento.endDate);
 
-  /**
-   * Cada equipe leva uma das três cores do evento, em rodízio — a mesma ordem
-   * da tela. As cores entram como variáveis na seção, e o CSS dos cartões é
-   * um só.
-   */
   const secoes = equipes
-    .map((equipe, indice) => {
-      const cor = paleta.daEquipe(indice);
-      const total = equipe.users.length;
+    .map(({ name, users }, indice) => {
+      const cor = cores[indice % cores.length];
+      const estilo = `--aba:${cor.aba};--na-aba:${cor.naAba};--icone:${cor.icone};--fundo:${cor.fundo};--borda:${cor.borda};--sem-foto:${cor.semFoto}`;
+      const aba = `<div class="aba"><b>${escapeHtml(name)}</b><span>${contar(
+        users.length,
+        'pessoa',
+        'pessoas',
+      )}</span></div>`;
 
+      if (!users.length) {
+        return `<section class="vazia" style="${estilo}">${aba}<p>Ninguém nesta equipe ainda.</p><div class="risco"></div></section>`;
+      }
+
+      const linhas: string[] = [];
+      for (let i = 0; i < users.length; i += POR_LINHA) {
+        linhas.push(
+          `<tr><td class="linha"><div class="grade">${users
+            .slice(i, i + POR_LINHA)
+            .map((pessoa) => htmlDoCartao(pessoa, dias))
+            .join('')}</div></td></tr>`,
+        );
+      }
       return `
-        <section class="equipe" style="--forte:${cor.forte};--suave:${cor.suave};--media:${cor.media}">
-          <header class="equipe-titulo">
-            <span class="risco"></span>
-            <h2>${escapeHtml(equipe.name)}</h2>
-            <span class="contador">${total} ${total === 1 ? 'pessoa' : 'pessoas'}</span>
-          </header>
-          <div class="grade">${equipe.users.map(htmlDoCartao).join('')}</div>
-        </section>`;
+        <table style="${estilo}">
+          <thead><tr><th>${aba}<div class="risco"></div></th></tr></thead>
+          <tfoot><tr><td><div class="pe"></div></td></tr></tfoot>
+          <tbody>${linhas.join('')}</tbody>
+        </table>`;
     })
     .join('');
 
-  const estilo = `
-    /* as margens abrem espaço para o cabeçalho e o rodapé do Puppeteer */
-    @page { size: A4 landscape; margin: 19mm 10mm 14mm; }
+  return documentoPurim(
+    `
+    /* as margens deixam livres a faixa e a marca da moldura, que vão por baixo */
+    @page {
+      size: 297mm 210mm; margin: 19mm 10mm 11mm;
+      @bottom-right {
+        content: "Página " counter(page) " de " counter(pages);
+        font: 400 8pt ${FONTE}; color: #564e60; vertical-align: middle;
+      }
+    }
+    table { width: 277mm; border-collapse: separate; border-spacing: 0; margin: 0 0 2.5mm; }
+    td, th { padding: 0; font-weight: 400; text-align: left; }
+    tr { break-inside: avoid; }
+    thead th { height: 9mm; vertical-align: bottom; }
 
-    .equipe { margin-bottom: 7mm; }
-    .equipe-titulo {
-      display: flex;
-      align-items: center;
-      gap: 2.5mm;
-      margin: 0 0 3mm;
-      /* título no pé da página com os cartões só na seguinte é o que mais
-         atrapalha na hora de usar */
-      break-after: avoid;
+    .aba {
+      display: inline-flex; align-items: center; gap: 2.5mm;
+      height: 8.3mm; max-width: 200mm; padding: 0 4.5mm;
+      border-radius: 2.6mm 2.6mm 0 0; vertical-align: bottom;
+      background: var(--aba); color: var(--na-aba);
     }
-    .risco { width: 1.4mm; height: 6mm; border-radius: 1mm; background: var(--forte); }
-    .equipe-titulo h2 { margin: 0; font-size: 14pt; font-weight: 800; color: #1d1d27; }
-    .contador {
-      padding: .6mm 2.5mm;
-      border-radius: 99px;
-      font-size: 7.5pt;
-      font-weight: 700;
-      color: var(--forte);
-      background: var(--suave);
-    }
+    .aba b { font-size: 13pt; font-weight: 600; line-height: 1.1; }
+    .aba span { font-size: 9pt; white-space: nowrap; }
+    .risco { height: 1mm; background: var(--aba); border-radius: 0 1mm 0 0; }
+    .linha { background: var(--fundo); padding: 2mm 2.5mm 0; }
+    .pe { height: 2.2mm; background: var(--fundo); border-radius: 0 0 2.6mm 2.6mm; }
 
-    .grade {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 2.5mm;
-    }
+    .vazia { position: relative; break-inside: avoid; height: 9.8mm; margin: 0 0 2.5mm; padding-top: .5mm; }
+    .vazia .aba { display: flex; width: max-content; }
+    .vazia p { position: absolute; right: 2mm; top: 2.6mm; margin: 0; font-size: 9pt; color: #3d3547; }
+
+    .grade { display: grid; grid-template-columns: repeat(${POR_LINHA}, minmax(0, 1fr)); gap: 2mm; }
     .cartao {
-      position: relative;
-      display: flex;
-      gap: 2.5mm;
-      padding: 2.2mm 2.5mm 2.2mm 3.4mm;
-      border: .25mm solid #e3e3ea;
-      border-radius: 2.2mm;
-      background: #fff;
-      overflow: hidden;
-      break-inside: avoid;
+      display: grid; grid-template-columns: 15.5mm minmax(0, 1fr); gap: 2.5mm;
+      min-height: 22.7mm; padding: 1.6mm 1.8mm;
+      background: #fff; border: .25mm solid var(--borda); border-radius: 2.2mm;
     }
-    /* faixa lateral na cor da equipe: é o que amarra o cartão à equipe mesmo
-       quando a página vira e o título ficou para trás */
-    .cartao::before {
-      content: '';
-      position: absolute; left: 0; top: 0; bottom: 0;
-      width: 1.1mm;
-      background: var(--media);
+    .cartao.lider { border: .6mm solid var(--aba); padding: 1.25mm 1.45mm; }
+
+    .foto { position: relative; width: 15.5mm; height: 19mm; }
+    .foto > img, .foto > div {
+      display: grid; place-items: center; width: 100%; height: 100%;
+      border-radius: 1.6mm; object-fit: cover; background: var(--sem-foto);
+      font-size: 13pt; font-weight: 600;
     }
-    .cartao.lider { border-color: var(--media); background: var(--suave); }
-    .cartao.lider::before { background: var(--forte); }
-
-    .foto {
-      width: 15mm;
-      height: 19mm;
-      flex-shrink: 0;
-      border-radius: 1.6mm;
-      overflow: hidden;
-      display: grid;
-      place-items: center;
-      background: var(--suave);
-      color: var(--forte);
-      font-size: 11pt;
-      font-weight: 800;
+    .selo {
+      position: absolute; left: 50%; bottom: -.5mm; transform: translateX(-50%);
+      display: flex; align-items: center; gap: .6mm;
+      height: 4.2mm; padding: 0 1.9mm 0 1.5mm;
+      border: .35mm solid #fff; border-radius: 2.1mm;
+      background: var(--aba); color: var(--na-aba);
+      font-size: 7pt; font-weight: 600; white-space: nowrap;
     }
-    .cartao.lider .foto { background: #fff; }
-    .foto img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
-    .dados { min-width: 0; flex: 1; display: flex; flex-direction: column; justify-content: center; }
-    .nome {
-      font-size: 8.5pt;
-      font-weight: 800;
-      line-height: 1.2;
-      color: #1d1d27;
-      /* nome comprido quebra em duas linhas, não mais */
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
+    .dados { align-self: center; min-width: 0; overflow-wrap: anywhere; }
+    .dados b { display: block; margin-bottom: .9mm; font-size: 9.5pt; font-weight: 600; line-height: 1.15; }
+    .dados p {
+      display: grid; grid-template-columns: 2.9mm minmax(0, 1fr); gap: 1.2mm;
+      margin: .35mm 0 0; font-size: 7.6pt; line-height: 1.25; color: #3d3547;
     }
-    .selo-lider {
-      display: inline-flex;
-      align-self: flex-start;
-      align-items: center;
-      gap: .6mm;
-      margin-top: .7mm;
-      padding: .2mm 1.6mm .2mm 1mm;
-      border-radius: 99px;
-      font-size: 6pt;
-      font-weight: 800;
-      letter-spacing: .06em;
-      text-transform: uppercase;
-      color: #fff;
-      background: var(--forte);
-    }
-    .selo-lider svg { width: 2.6mm; height: 2.6mm; }
-
-    .linhas { margin-top: 1.3mm; display: flex; flex-direction: column; gap: .7mm; }
-    .linha {
-      display: flex;
-      align-items: center;
-      gap: 1.2mm;
-      min-width: 0;
-      font-size: 6.8pt;
-      color: #4a4a57;
-    }
-    .linha svg { width: 2.8mm; height: 2.8mm; flex-shrink: 0; color: var(--forte); opacity: .85; }
-    .linha span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }`;
-
-  return documento(estilo, secoes);
-}
-
-// --------------------------------------------------------- cabeçalho e rodapé
-
-/**
- * Os templates do Puppeteer não herdam nada da página: fonte, tamanho e cor vão
- * inline, e imagem só como data URI. Fonte web também não carrega ali, por isso
- * a pilha começa pela Helvetica.
- */
-const BASE_DO_TEMPLATE =
-  'font-family: Helvetica, Arial, sans-serif; width: 100%; margin: 0 10mm; -webkit-print-color-adjust: exact; print-color-adjust: exact;';
-
-export function cabecalho(evento: EventoDoPdf): string {
-  const paleta = paletaDoEvento(evento.colors);
-  const marca = evento.logoDoCabecalho ?? evento.logo;
-  const logo = marca
-    ? `<img src="${marca}" style="height: 7mm; max-width: 28mm; object-fit: contain; margin-right: 3mm;" />`
-    : '';
-
-  return `
-    <div style="${BASE_DO_TEMPLATE} display: flex; align-items: center; padding-bottom: 2mm; border-bottom: .5mm solid ${paleta.primaria};">
-      ${logo}
-      <div style="flex: 1; min-width: 0;">
-        <div style="font-size: 9pt; font-weight: bold; color: #1d1d27; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(evento.name)}</div>
-        <div style="font-size: 7pt; color: #6b6b78;">${escapeHtml(evento.periodo)}</div>
-      </div>
-      <div style="font-size: 7pt; font-weight: bold; letter-spacing: .14em; text-transform: uppercase; color: ${paleta.primariaForte};">Quadrante</div>
-    </div>`;
-}
-
-export function rodape(evento: EventoDoPdf): string {
-  return `
-    <div style="${BASE_DO_TEMPLATE} display: flex; justify-content: space-between; align-items: center; font-size: 7pt; color: #8a8a96;">
-      <span>${escapeHtml(evento.name)} · Quadrante</span>
-      <span>Página <span class="pageNumber"></span> de <span class="totalPages"></span></span>
-    </div>`;
+    .dados .comprido { font-size: 7pt; }
+    .dados .no-evento { font-weight: 600; color: ${TINTA}; }
+    .icone { width: 2.9mm; height: 2.9mm; margin-top: .15mm; color: var(--icone); }
+    .selo .icone { width: 2.3mm; height: 2.3mm; margin: 0; color: inherit; }`,
+    SIMBOLOS + secoes,
+  );
 }

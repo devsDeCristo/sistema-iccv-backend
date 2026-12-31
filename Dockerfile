@@ -89,11 +89,8 @@ COPY prisma ./prisma
 # então a pasta de origem tem que existir na imagem — não só o dist.
 COPY src/mail/templates ./src/mail/templates
 
-# artes fixas do crachá, lidas do mesmo jeito (process.cwd()/src/...)
-COPY src/cracha/assets ./src/cracha/assets
-
-# logo do sistema no relatório de inscrições, lida do mesmo jeito
-COPY src/event/assets ./src/event/assets
+# letra, marca e artes fixas dos PDFs, lidas do mesmo jeito (process.cwd()/src/...)
+COPY src/pdf/assets ./src/pdf/assets
 
 COPY start.sh ./start.sh
 RUN chmod +x ./start.sh

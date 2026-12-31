@@ -6,22 +6,16 @@
  * evento, assinaturas) chegam já como data URI — o Chrome não busca nada fora.
  */
 
-import * as QRCode from 'qrcode';
-import { linkDaFonte } from '../pdf/fonte';
+import { escapeHtml } from '../pdf/escape-html';
 import {
-  EventoDoPdf,
-  escapeHtml,
-  misturar,
-  paletaDoEvento,
-} from '../quadrante/quadrante-pdf';
-
-/**
- * Times New Roman, a letra de diploma. O Chrome do servidor (Linux) não tem
- * ela: lá entra a Tinos, desenhada com as mesmas medidas, embutida do Google.
- */
-const FONTE = `'Times New Roman', 'Tinos', Times, serif`;
-export const URL_DA_FONTE_DO_CERTIFICADO =
-  'https://fonts.googleapis.com/css2?family=Tinos:ital,wght@0,400;0,700;1,400;1,700&display=block';
+  coroaPurim,
+  documentoPurim,
+  marcaPurim,
+  PAPEL,
+  ROXO,
+  TINTA,
+} from '../pdf/purim';
+import { qrEmSvg } from '../pdf/qr';
 
 export interface AssinaturaDoCertificado {
   name: string;
@@ -44,187 +38,146 @@ export interface EventoDoCertificado {
   periodo: string;
   cargaHoraria: string | null;
   logo?: string;
-  colors: EventoDoPdf['colors'];
   assinaturas: AssinaturaDoCertificado[];
   /** "20 de outubro de 2026" */
   emitidoEm: string;
 }
 
-function documento(estilo: string, corpo: string): string {
-  return `<!DOCTYPE html>
-<html lang="pt-BR">
-  <head>
-    <meta charset="utf-8" />
-    ${linkDaFonte(URL_DA_FONTE_DO_CERTIFICADO)}
-    <style>
-      * { box-sizing: border-box; }
-      html, body { margin: 0; }
-      body {
-        font-family: ${FONTE};
-        color: #1d1d27;
-        -webkit-print-color-adjust: exact;
-        print-color-adjust: exact;
-      }
-      ${estilo}
-    </style>
-  </head>
-  <body>${corpo}</body>
-</html>`;
-}
-
-/** O QR como SVG em linha: nítido em qualquer zoom e sem imagem a embutir */
-export function qrEmSvg(texto: string): string {
-  const { modules } = QRCode.create(texto, { errorCorrectionLevel: 'M' });
-  const margem = 1;
-  const lado = modules.size + margem * 2;
-  let d = '';
-  for (let linha = 0; linha < modules.size; linha++) {
-    for (let coluna = 0; coluna < modules.size; coluna++) {
-      if (modules.get(linha, coluna)) {
-        d += `M${coluna + margem},${linha + margem}h1v1h-1z`;
-      }
-    }
-  }
-  return `<svg viewBox="0 0 ${lado} ${lado}" shape-rendering="crispEdges"><path d="${d}" fill="#1d1d27"/></svg>`;
-}
-
-// ----------------------------------------------------------------- certificado
+// -------------------------------------------------------------------- moldura
 
 /** A folha, em mm: A4 deitada */
 const LARGURA = 297;
 const ALTURA = 210;
-/** O marfim da folha */
-const PAPEL = '#fffdf8';
-/** Os recuos da moldura, da borda da folha: filete de fora, traço, filete de dentro */
-const FORA = 8;
-const TRACO = 10;
-const DENTRO = 12.5;
-/** O raio do recorte do filete de dentro nos cantos */
-const RECORTE = 5;
+/** Da borda da folha até a moldura, e a largura da faixa dela */
+const RECUO = 8;
+const FAIXA = 9;
+const OURO = '#d8922a';
 
-/**
- * O filete de dentro: um retângulo com os quatro cantos recortados em quarto
- * de círculo para dentro, centrado no canto.
- */
-function fileteRecortado(): string {
-  const [x0, y0, x1, y1] = [DENTRO, DENTRO, LARGURA - DENTRO, ALTURA - DENTRO];
-  const r = RECORTE;
-  return [
-    `M${x0 + r},${y0} H${x1 - r}`,
-    `A${r},${r} 0 0 0 ${x1},${y0 + r} V${y1 - r}`,
-    `A${r},${r} 0 0 0 ${x1 - r},${y1} H${x0 + r}`,
-    `A${r},${r} 0 0 0 ${x0},${y1 - r} V${y0 + r}`,
-    `A${r},${r} 0 0 0 ${x0 + r},${y0} Z`,
-  ].join(' ');
+const n = (valor: number) => +valor.toFixed(2);
+
+/** Uma linha ondulada, feita de meias-voltas: leve no arquivo */
+function onda(
+  comprimento: number,
+  periodo: number,
+  amplitude: number,
+  inicio = 0,
+) {
+  const meia = periodo / 2;
+  const voltas = Math.round((comprimento - 2 * inicio) / meia);
+  return (
+    `M${n(inicio)} 0q${n(meia / 2)} ${n(amplitude * 2)} ${n(meia)} 0` +
+    `t${n(meia)} 0`.repeat(voltas - 1)
+  );
 }
 
 /**
- * O canto, desenhado no de cima à esquerda: o losango no centro do recorte e
- * o "L" duplo, fino, logo para dentro. Os outros três são ele espelhado.
+ * O trançado de um lado da moldura: quatro ondas largas, uma a cada quarto de
+ * volta, e duas estreitas no meio. As defasadas começam antes e terminam
+ * depois; a sobra some sob os cantos.
  */
-const CANTO_DA_MOLDURA = `
-  <path d="M${DENTRO},${DENTRO - 1.3} L${DENTRO + 1.3},${DENTRO} L${DENTRO},${
-  DENTRO + 1.3
-} L${DENTRO - 1.3},${DENTRO} Z" class="cheio" />
-  <path d="M17,34 V17 H34" class="fino" />
-  <path d="M18.6,26 V18.6 H26" class="fino" />
-`;
+function trancado(comprimento: number): string {
+  const periodo = comprimento / Math.round(comprimento / FAIXA);
+  const fio = (amplitude: number, quarto: number, classe: string) =>
+    `<path class="${classe}" d="${onda(
+      comprimento,
+      periodo,
+      quarto > 1 ? -amplitude : amplitude,
+      quarto % 2 ? -periodo / 4 : 0,
+    )}"/>`;
+  return (
+    [0, 1, 2, 3].map((q) => fio(2.67, q, q % 2 ? 'roxo' : 'ouro')).join('') +
+    [0, 2].map((q) => fio(1.27, q, 'roxo')).join('')
+  );
+}
 
-/** O meio do traço de cima (ou de baixo): o losango entre dois pontos */
-const MEIO = (y: number) => {
-  const x = LARGURA / 2;
-  return `
-    <rect x="${x - 8}" y="${y - 1.2}" width="16" height="2.4" class="papel" />
-    <path d="M${x},${y - 2} L${x + 2},${y} L${x},${y + 2} L${
-    x - 2
-  },${y} Z" class="cheio" />
-    <circle cx="${x - 5}" cy="${y}" r="0.55" class="cheio" />
-    <circle cx="${x + 5}" cy="${y}" r="0.55" class="cheio" />`;
-};
+/** Papel de ondas, coroa ao fundo e a moldura trançada, com um losango em cada canto */
+function papelDoCertificado(): string {
+  const dentro = RECUO + FAIXA;
+  const meio = RECUO + FAIXA / 2;
+  const [largura, altura] = [LARGURA - 2 * dentro, ALTURA - 2 * dentro];
+  const [direita, baixo] = [LARGURA - dentro, ALTURA - dentro];
 
-/**
- * A moldura, uma vez por documento; cada folha a reusa (`<use>`). Clássica e
- * contida: filete fino por fora, o traço principal, filete fino por dentro com
- * os cantos recortados em curva; nos cantos, um losango no recorte e um "L"
- * duplo; no meio do traço de cima e do de baixo, um losango entre dois pontos.
- */
-function moldura(forte: string, media: string): string {
-  const retangulo = (recuo: number, classe: string) =>
-    `<rect x="${recuo}" y="${recuo}" width="${LARGURA - 2 * recuo}" height="${
-      ALTURA - 2 * recuo
-    }" class="${classe}" />`;
+  const periodo = (2 * LARGURA) / 23;
+  let ondas = '';
+  for (let y = 0; y < ALTURA + 2; y += 2.2) {
+    ondas += `<use href="#onda" y="${n(y)}"/>`;
+  }
 
+  const losango = (recuo: number, classe: string) =>
+    `<path class="${classe}" d="M${FAIXA / 2} ${recuo}L${FAIXA - recuo} ${
+      FAIXA / 2
+    }L${FAIXA / 2} ${FAIXA - recuo}L${recuo} ${FAIXA / 2}z"/>`;
   const cantos = [
-    '',
-    `transform="translate(${LARGURA} 0) scale(-1 1)"`,
-    `transform="translate(0 ${ALTURA}) scale(1 -1)"`,
-    `transform="translate(${LARGURA} ${ALTURA}) scale(-1 -1)"`,
+    [RECUO, RECUO],
+    [direita, RECUO],
+    [RECUO, baixo],
+    [direita, baixo],
   ]
-    .map((t) => `<g ${t}>${CANTO_DA_MOLDURA}</g>`)
+    .map(
+      ([x, y]) =>
+        `<g transform="translate(${x} ${y})"><path class="papel roxo" d="M0 0H${FAIXA}V${FAIXA}H0z"/>${losango(
+          1.7,
+          'roxo',
+        )}${losango(2.9, 'cheio')}</g>`,
+    )
     .join('');
 
   return `
-    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-      <defs>
-        <symbol id="moldura" viewBox="0 0 ${LARGURA} ${ALTURA}">
-          <style>
-            .traco { fill: none; stroke: ${forte}; stroke-width: 0.75; }
-            .filete { fill: none; stroke: ${media}; stroke-width: 0.3; }
-            .fino { fill: none; stroke: ${forte}; stroke-width: 0.3; }
-            .cheio { fill: ${forte}; }
-            .papel { fill: ${PAPEL}; }
-          </style>
-          ${retangulo(FORA, 'filete')}
-          ${retangulo(TRACO, 'traco')}
-          <path d="${fileteRecortado()}" class="filete" />
-          ${cantos}
-          ${MEIO(TRACO)}
-          ${MEIO(ALTURA - TRACO)}
-        </symbol>
-      </defs>
+    <svg class="moldura" viewBox="0 0 ${LARGURA} ${ALTURA}">
+      <defs><path id="onda" d="${onda(LARGURA, periodo, 1.7)}${onda(
+    LARGURA,
+    periodo,
+    -1.7,
+  )}"/></defs>
+      <g class="ondas">${ondas}</g>
+      <path class="papel" fill-rule="evenodd" d="M${RECUO} ${RECUO}h${
+    LARGURA - 2 * RECUO
+  }v${
+    ALTURA - 2 * RECUO
+  }H${RECUO}zM${dentro} ${dentro}v${altura}h${largura}v-${altura}z"/>
+      <rect class="contorno" x="${RECUO}" y="${RECUO}" width="${
+    LARGURA - 2 * RECUO
+  }" height="${ALTURA - 2 * RECUO}"/>
+      <rect class="roxo" x="${dentro}" y="${dentro}" width="${largura}" height="${altura}"/>
+      <g transform="translate(${dentro} ${meio})">${trancado(largura)}</g>
+      <g transform="translate(${dentro} ${ALTURA - meio})">${trancado(
+    largura,
+  )}</g>
+      <g transform="translate(${meio} ${dentro}) rotate(90)">${trancado(
+    altura,
+  )}</g>
+      <g transform="translate(${
+        LARGURA - meio
+      } ${dentro}) rotate(90)">${trancado(altura)}</g>
+      ${cantos}
+      <svg x="${
+        LARGURA / 2 - 52
+      }" y="63" width="104" height="87" viewBox="0 0 300 251" opacity=".16">${coroaPurim()}</svg>
     </svg>`;
 }
 
-/** O fio com losango no meio, que separa o título do resto */
-const FIO = (cor: string) => `
-  <svg class="fio" viewBox="0 0 120 6" aria-hidden="true">
-    <path d="M2,3 H52 M68,3 H118" stroke="${cor}" stroke-width="0.5" />
-    <path d="M60,0.4 L62.6,3 L60,5.6 L57.4,3 Z M54,3 L55.6,1.6 L57.2,3 L55.6,4.4 Z M66,3 L64.4,1.6 L62.8,3 L64.4,4.4 Z" fill="${cor}" />
-  </svg>`;
+// ---------------------------------------------------------------- certificado
 
 /**
- * Uma página A4 deitada por pessoa, com cara de diploma: moldura em duas
- * linhas com o entrelaçado ondulado entre elas e ornamento nos cantos, tudo na
- * cor do evento, e letra Times. O nome é o centro da folha. Embaixo, as
- * assinaturas (com a imagem sobre a linha, quando houver) e, no canto, o QR
- * com o código — é ele que permite a quem recebe conferir que é verdadeiro.
+ * Uma folha. Sem `certificado`, só o que é igual em todas (moldura, logos,
+ * título e assinaturas); com ele, só o que é da pessoa. O que fica de fora
+ * continua ocupando o lugar, invisível, para as duas partes se encaixarem.
  */
-export function htmlDosCertificados(
+function folha(
   evento: EventoDoCertificado,
-  certificados: CertificadoDoPdf[],
+  certificado?: CertificadoDoPdf,
 ): string {
-  const paleta = paletaDoEvento(evento.colors);
-  const forte = paleta.primariaForte;
-  const media = misturar(forte, '#ffffff', 0.45);
-
-  const texto = [
-    `participou do evento <strong>${escapeHtml(evento.nome)}</strong>`,
-    `promovido por ${escapeHtml(evento.igreja)}`,
-    `realizado ${escapeHtml(evento.periodo)}`,
-  ].join(', ');
-  const carga = evento.cargaHoraria
-    ? `, com carga horária de <strong>${escapeHtml(
-        evento.cargaHoraria,
-      )}</strong>`
-    : '';
+  const daPessoa = !!certificado;
+  const imagem = (classe: string, src?: string | null) =>
+    src && !daPessoa
+      ? `<img class="${classe}" src="${escapeHtml(src)}" alt="" />`
+      : '';
 
   const assinaturas = evento.assinaturas
     .map(
       (a) => `
       <div class="assinatura">
-        <div class="tracado">${
-          a.signature ? `<img src="${escapeHtml(a.signature)}" alt="" />` : ''
-        }</div>
+        <div class="tracado">${imagem('', a.signature)}</div>
         <div class="linha"></div>
         <div class="quem">${escapeHtml(a.name)}</div>
         <div class="cargo">${escapeHtml(a.role)}</div>
@@ -232,91 +185,141 @@ export function htmlDosCertificados(
     )
     .join('');
 
-  const paginas = certificados
-    .map(
-      (c) => `
-    <section class="folha">
-      <svg class="enfeite"><use href="#moldura" /></svg>
+  const texto = [
+    `participou do evento <strong>${escapeHtml(evento.nome)}</strong>`,
+    `promovido por ${escapeHtml(evento.igreja)}`,
+    `realizado ${escapeHtml(evento.periodo)}`,
+    ...(evento.cargaHoraria
+      ? [
+          `com carga horária de <strong>${escapeHtml(
+            evento.cargaHoraria,
+          )}</strong>`,
+        ]
+      : []),
+  ].join(', ');
+
+  return `
+    <section class="folha${daPessoa ? ' da-pessoa' : ''}">
+      ${daPessoa ? '' : papelDoCertificado()}
       <div class="miolo">
-        <header>
-          ${
-            evento.logo
-              ? `<img class="logo" src="${evento.logo}" alt="" />`
-              : ''
-          }
+        <header class="fixo">
+          <div class="logos">${daPessoa ? '' : marcaPurim()}${imagem(
+    'logo-do-evento',
+    evento.logo,
+  )}</div>
           <div class="titulo">Certificado</div>
           <div class="subtitulo">de participação</div>
-          ${FIO(forte)}
         </header>
 
-        <main>
+        <main>${
+          certificado
+            ? `
           <div class="certificamos">Certificamos que</div>
-          <div class="nome">${escapeHtml(c.nome)}</div>
-          <p class="texto">${texto}${carga}.</p>
-        </main>
+          <div class="nome">${escapeHtml(certificado.nome)}</div>
+          <p class="texto">${texto}.</p>`
+            : ''
+        }</main>
 
-        <footer>
-          <div class="assinaturas">${assinaturas}</div>
+        <footer${evento.assinaturas.length > 1 ? ' class="duas"' : ''}>
+          <div class="assinaturas fixo">${assinaturas}</div>
+          ${
+            certificado
+              ? `
           <div class="autenticidade">
-            <div class="qr">${qrEmSvg(c.urlDeVerificacao)}</div>
+            ${qrEmSvg(certificado.urlDeVerificacao, 1, '#1d1d27')}
             <div class="codigo">
               <div>Emitido em ${escapeHtml(evento.emitidoEm)}</div>
-              <div>Código <strong>${escapeHtml(c.codigo)}</strong></div>
-              <div class="url">${escapeHtml(c.urlDeVerificacao)}</div>
+              <div>Código <strong>${escapeHtml(
+                certificado.codigo,
+              )}</strong></div>
+              <div class="url">${escapeHtml(certificado.urlDeVerificacao)}</div>
             </div>
-          </div>
+          </div>`
+              : ''
+          }
         </footer>
       </div>
-    </section>`,
-    )
-    .join('');
+    </section>`;
+}
 
-  return documento(
-    `
-      @page { size: A4 landscape; margin: 0; }
-      .folha {
-        position: relative; width: ${LARGURA}mm; height: ${ALTURA}mm;
-        page-break-after: always; background: ${PAPEL}; overflow: hidden;
-      }
-      .folha:last-child { page-break-after: auto; }
-      .enfeite { position: absolute; inset: 0; width: 100%; height: 100%; }
-      .miolo {
-        position: relative; height: 100%; padding: 24mm 32mm 22mm;
-        display: flex; flex-direction: column;
-      }
-      header { text-align: center; }
-      .logo { max-height: 20mm; max-width: 64mm; object-fit: contain; margin-bottom: 2mm; }
-      .titulo {
-        font-size: 40pt; font-weight: 700; line-height: 1; color: ${forte};
-        text-transform: uppercase; letter-spacing: 0.22em; margin-right: -0.22em;
-      }
-      .subtitulo {
-        font-size: 15pt; font-style: italic; color: ${forte}; margin-top: 1.5mm;
-      }
-      .fio { display: block; width: 64mm; height: 3.2mm; margin: 2.5mm auto 0; }
-      main { flex: 1; display: flex; flex-direction: column; justify-content: center; text-align: center; }
-      .certificamos { font-size: 14pt; font-style: italic; color: #4a4a5c; }
-      .nome {
-        font-size: 30pt; font-weight: 700; font-style: italic; margin: 2mm auto 4mm;
-        padding: 0 10mm 2mm; border-bottom: 0.3mm solid ${media};
-        max-width: 215mm; line-height: 1.15;
-      }
-      .texto { font-size: 14pt; line-height: 1.5; margin: 0 auto; max-width: 205mm; color: #2c2c3a; }
-      footer { display: flex; align-items: flex-end; justify-content: space-between; gap: 8mm; }
-      .assinaturas { display: flex; gap: 14mm; flex: 1; justify-content: center; }
-      .assinatura { width: 64mm; text-align: center; }
-      .tracado { height: 15mm; display: flex; align-items: flex-end; justify-content: center; }
-      .tracado img { max-height: 15mm; max-width: 58mm; object-fit: contain; }
-      .linha { border-top: 0.3mm solid #1d1d27; margin-top: 1mm; }
-      .quem { font-size: 11pt; font-weight: 700; margin-top: 1.5mm; }
-      .cargo { font-size: 10pt; font-style: italic; color: #4a4a5c; }
-      .autenticidade { display: flex; align-items: center; gap: 2.5mm; }
-      .qr { width: 18mm; height: 18mm; flex-shrink: 0; }
-      .qr svg { width: 100%; height: 100%; display: block; }
-      .codigo { font-size: 7.5pt; color: #4a4a5c; line-height: 1.4; max-width: 44mm; }
-      .codigo strong { color: #1d1d27; letter-spacing: 0.06em; }
-      .url { word-break: break-all; }
-    `,
-    moldura(forte, media) + paginas,
+const ESTILO = `
+  @page { size: A4 landscape; margin: 0; }
+  .folha {
+    position: relative; width: ${LARGURA}mm; height: ${ALTURA}mm;
+    overflow: hidden; break-after: page;
+  }
+  .folha:last-child { break-after: auto; }
+  .da-pessoa .fixo { visibility: hidden; }
+
+  .moldura { position: absolute; inset: 0; width: 100%; height: 100%; background: ${PAPEL}; }
+  .papel { fill: ${PAPEL}; }
+  .roxo { stroke: ${ROXO}; stroke-width: .2; }
+  .roxo:not(.papel), .ouro, .contorno, .ondas { fill: none; }
+  .ouro { stroke: ${OURO}; stroke-width: .2; }
+  .contorno { stroke: ${ROXO}; stroke-width: .55; }
+  .cheio { fill: ${OURO}; }
+  .ondas { stroke: #ece5ee; stroke-width: .17; }
+
+  .miolo {
+    position: relative; height: 100%; padding: 24mm 27mm 22mm;
+    display: flex; flex-direction: column; text-align: center;
+  }
+  .logos { display: flex; align-items: center; justify-content: center; height: 19mm; }
+  .logos .purim { width: 33mm; }
+  .logo-do-evento {
+    max-height: 19mm; max-width: 60mm; object-fit: contain;
+    margin-left: 7mm; padding-left: 7mm; border-left: .25mm solid #c4aed3;
+  }
+  .titulo {
+    margin: 5mm -.2em 0 0; font-size: 32pt; font-weight: 600; line-height: 1;
+    letter-spacing: .2em; text-transform: uppercase; color: #4a2368;
+  }
+  .subtitulo { margin-top: 2mm; font-size: 14pt; line-height: 1.2; color: #5c5563; }
+
+  main { flex: 1; display: flex; flex-direction: column; justify-content: center; }
+  .certificamos { font-size: 13pt; color: #5c5563; }
+  .nome {
+    max-width: 225mm; margin: 1.5mm auto 3mm;
+    font-size: 30pt; font-weight: 600; line-height: 1.15;
+    text-wrap: balance; overflow-wrap: anywhere;
+  }
+  .texto { max-width: 205mm; margin: 0 auto; font-size: 14pt; line-height: 1.5; text-wrap: balance; }
+  strong { font-weight: 600; }
+
+  footer { display: grid; grid-template-columns: 1fr 86mm 1fr; align-items: end; }
+  .assinaturas { grid-column: 2; display: flex; align-items: flex-end; gap: 8mm; }
+  .assinatura { flex: 1; min-width: 0; }
+  /* as duas dividem o que sobra à esquerda do QR, de largura fixa: ele não está
+     na folha do fundo, e as duas partes têm de cair no mesmo lugar */
+  .duas { grid-template-columns: 1fr 67.5mm; gap: 8mm; }
+  .duas .assinaturas { grid-column: 1; }
+  .tracado { height: 17mm; display: flex; align-items: flex-end; justify-content: center; }
+  .tracado img { max-height: 17mm; max-width: 62mm; object-fit: contain; }
+  .linha { margin-top: .5mm; border-top: .3mm solid ${TINTA}; }
+  .quem { margin-top: 1.5mm; font-size: 11pt; font-weight: 600; line-height: 1.3; }
+  .cargo { font-size: 10pt; line-height: 1.3; color: #5c5563; }
+
+  .autenticidade {
+    grid-column: -2; justify-self: end;
+    display: flex; align-items: center; gap: 2.5mm; text-align: left;
+  }
+  .qr { display: block; flex: none; width: 18mm; height: 18mm; }
+  .codigo { max-width: 47mm; font-size: 7.5pt; line-height: 1.4; color: #5c5563; }
+  .codigo strong { color: ${TINTA}; letter-spacing: .06em; }
+  .url { word-break: break-all; }`;
+
+/** O que é igual em todas as folhas: entra uma vez no arquivo */
+export function htmlDoFundo(evento: EventoDoCertificado): string {
+  return documentoPurim(ESTILO, folha(evento));
+}
+
+/** Uma folha A4 deitada por pessoa, para ir sobre a de `htmlDoFundo` */
+export function htmlDosCertificados(
+  evento: EventoDoCertificado,
+  certificados: CertificadoDoPdf[],
+): string {
+  return documentoPurim(
+    ESTILO,
+    certificados.map((c) => folha(evento, c)).join(''),
   );
 }

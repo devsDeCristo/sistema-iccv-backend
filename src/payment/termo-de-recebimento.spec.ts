@@ -43,6 +43,23 @@ describe('termo de recebimento em dinheiro', () => {
     const pdf = await PDFDocument.load(await termoDeRecebimento(dados));
     expect(pdf.getPageCount()).toBe(1);
   });
+
+  it.each([
+    'Zoë Łukasz 🌸 Şahin',
+    'Nguyễn 李小龍 Иван',
+    'com\nquebra e\ttabulação',
+    '🌸',
+    '',
+    'x'.repeat(300),
+  ])('nome fora do comum não impede a baixa: %j', async (nome) => {
+    const pdf = await termoDeRecebimento({
+      ...dados,
+      evento: nome,
+      pagador: { ...dados.pagador, nome },
+      recebedor: { ...dados.recebedor, nome },
+    });
+    expect((await PDFDocument.load(pdf)).getPageCount()).toBe(1);
+  });
 });
 
 describe('baixa manual em dinheiro', () => {

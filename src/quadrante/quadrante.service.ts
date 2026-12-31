@@ -4,7 +4,6 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import * as puppeteer from 'puppeteer-core';
 import { PDFDocument } from 'pdf-lib';
 import { MinorApprovalStatus, PaymentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma';
@@ -13,17 +12,19 @@ import { Role } from '../auth/roles';
 import { isSuperAdmin, perfilNaIgreja, SELECT_TENANT } from '../auth/tenant';
 import { adminDoEvento } from '../auth/admin-do-evento';
 import { quadranteAtivo } from '../event/event-quadrante';
-import { prepararImagens } from '../pdf/imagens';
-import { novaPagina, prepararNavegador } from '../pdf/navegador';
+import { CoresDoEvento } from '../pdf/cores';
+import { juntarSobreFundo } from '../pdf/camadas';
+import { fotoComFitas } from '../pdf/fitas';
+import { comCache, prepararImagens } from '../pdf/imagens';
+import { imprimir, prepararNavegador } from '../pdf/navegador';
 import {
-  cabecalho,
-  comFonteEmbutida,
   EquipeDoPdf,
   EventoDoPdf,
-  htmlDaCapa,
+  FITAS_DO_QUADRANTE,
+  htmlDaArte,
   htmlDasEquipes,
-  rodape,
 } from './quadrante-pdf';
+import { faixaDaCapa } from './quadrante-faixa';
 
 const MESES = [
   'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
@@ -212,11 +213,7 @@ export class QuadranteService {
         logoUrl: typeof data.logoUrl === 'string' ? data.logoUrl : null,
         coverUrl: typeof data.coverUrl === 'string' ? data.coverUrl : null,
         // paleta do evento: a tela e o PDF vestem as cores dele
-        colors: (data.colors ?? null) as {
-          primary?: string;
-          secondary?: string;
-          tertiary?: string;
-        } | null,
+        colors: (data.colors ?? null) as CoresDoEvento,
         periodo: formatDateRange(event.startDate, event.endDate),
       },
       teams: (teams ?? []).map((team) => ({
@@ -229,7 +226,7 @@ export class QuadranteService {
 
   /**
    * Fotos, capa e logo do quadrante, já reduzidas e embutidas: o Chrome não tem
-   * nada para baixar — ver `quadrante-images.ts`.
+   * nada para baixar — ver `src/pdf/imagens.ts`.
    */
   private imagensDoQuadrante({
     event,
@@ -237,10 +234,7 @@ export class QuadranteService {
   }: Awaited<ReturnType<QuadranteService['findQuadrante']>>) {
     return prepararImagens([
       ...(event.logoUrl
-        ? [
-            { url: event.logoUrl, formato: 'logo' as const },
-            { url: event.logoUrl, formato: 'cabecalho' as const },
-          ]
+        ? [{ url: event.logoUrl, formato: 'logo' as const }]
         : []),
       ...(event.coverUrl ? [{ url: event.coverUrl, formato: 'capa' as const }] : []),
       ...teams.flatMap((team) =>
@@ -280,15 +274,15 @@ export class QuadranteService {
       prepararNavegador(),
     ]);
 
+    const logo = imagens.get(`logo:${event.logoUrl}`);
+    const capa = imagens.get(`capa:${event.coverUrl}`);
     const evento: EventoDoPdf = {
       name: event.name,
       periodo: event.periodo,
+      startDate: event.startDate,
+      endDate: event.endDate,
+      temLogo: !!logo,
       colors: event.colors,
-      logo: event.logoUrl ? imagens.get(`logo:${event.logoUrl}`) : undefined,
-      logoDoCabecalho: event.logoUrl
-        ? imagens.get(`cabecalho:${event.logoUrl}`)
-        : undefined,
-      capa: event.coverUrl ? imagens.get(`capa:${event.coverUrl}`) : undefined,
     };
 
     const equipes: EquipeDoPdf[] = teams.map((team) => ({
@@ -304,45 +298,40 @@ export class QuadranteService {
 
     const totalPessoas = equipes.reduce((soma, e) => soma + e.users.length, 0);
 
-    const imprimir = async (
-      html: string,
-      opcoes: Parameters<puppeteer.Page['pdf']>[0] = {},
-    ) => {
-      const page = await novaPagina();
-      try {
-        // imagens e fonte já vêm embutidas: não há nada para buscar fora
-        await page.setContent(await comFonteEmbutida(html), { waitUntil: 'load' });
-        await page.evaluate(() => document.fonts.ready);
-        return await page.pdf({
-          printBackground: true,
-          preferCSSPageSize: true,
-          ...opcoes,
-        });
-      } finally {
-        await page.close();
-      }
+    // a imagem que não baixou muda a foto, e por isso entra na chave
+    const usadas = JSON.stringify([
+      capa && event.coverUrl,
+      logo && event.logoUrl,
+      event.colors,
+    ]);
+    const arte = async () => {
+      const [fotoDaCapa, faixa] = await Promise.all([
+        comCache(`capa-do-quadrante:${usadas}`, () =>
+          fotoComFitas(FITAS_DO_QUADRANTE, { capa, logo, cores: event.colors }),
+        ),
+        comCache(`faixa-do-quadrante:${usadas}`, () => faixaDaCapa(capa, logo)),
+      ]);
+      return imprimir(
+        htmlDaArte(
+          evento,
+          { equipes: equipes.length, pessoas: totalPessoas },
+          { capa: fotoDaCapa, faixa },
+        ),
+      );
     };
 
-    // capa e equipes saem separadas e são juntadas: o cabeçalho do Puppeteer
-    // vai em toda página, e a capa precisa sair limpa — ver `quadrante-pdf.ts`
-    const [capa, paginas] = await Promise.all([
-      imprimir(
-        htmlDaCapa(evento, { equipes: equipes.length, pessoas: totalPessoas }),
-      ),
-      imprimir(htmlDasEquipes(evento, equipes), {
-        displayHeaderFooter: true,
-        headerTemplate: cabecalho(evento),
-        footerTemplate: rodape(evento),
-      }),
+    const [daArte, paginas] = await Promise.all([
+      arte(),
+      imprimir(htmlDasEquipes(evento, equipes)),
     ]);
 
     const final = await PDFDocument.create();
     final.setTitle(`Quadrante · ${event.name}`);
-    for (const parte of [capa, paginas]) {
-      const doc = await PDFDocument.load(parte);
-      const copiadas = await final.copyPages(doc, doc.getPageIndices());
-      copiadas.forEach((pagina) => final.addPage(pagina));
-    }
+    const doc = await PDFDocument.load(daArte);
+    const [paginaDaCapa] = await final.copyPages(doc, [0]);
+    final.addPage(paginaDaCapa);
+    const [moldura] = await final.embedPdf(doc, [1]);
+    await juntarSobreFundo(final, moldura, paginas);
 
     const slug = event.name
       .normalize('NFD')

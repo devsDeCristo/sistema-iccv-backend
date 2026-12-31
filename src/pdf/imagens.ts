@@ -2,7 +2,7 @@ import * as sharp from 'sharp';
 import { buscarImagem } from 'src/common/imagem-externa';
 
 /**
- * Imagens dos PDFs (quadrante e crachá), prontas para o Puppeteer.
+ * Imagens dos PDFs (quadrante, crachá e certificado), prontas para o Puppeteer.
  *
  * As fotos são os originais do Firebase: um evento real tinha 145 fotos
  * distintas somando 64 MB, com arquivo de 2 MB para um quadrinho de 50×65. O
@@ -45,81 +45,97 @@ function guardar(chave: string, valor: Promise<string | null>) {
   cache.set(chave, valor);
 }
 
-export type FormatoDeImagem =
-  | 'foto'
-  | 'capa'
-  | 'logo'
-  | 'cabecalho'
-  | 'crachaFundo'
-  | 'crachaLogo'
-  | 'crachaPapel';
+/**
+ * O que já foi feito com a mesma chave, ou `fazer`. Vale também para o que é
+ * montado a partir das imagens (a foto das fitas): o quadrante do evento é
+ * baixado por centenas de inscritos, e a capa é a mesma. Falha e resultado
+ * nulo não ficam guardados: a foto que não veio agora tenta de novo na próxima
+ * geração, em vez de sair com as iniciais até o servidor reiniciar.
+ */
+export function comCache<T extends string | null>(
+  chave: string,
+  fazer: () => Promise<T>,
+): Promise<T> {
+  const emCache = cache.get(chave);
+  if (emCache) return emCache as Promise<T>;
+
+  const pendente = fazer().then(
+    (valor) => {
+      if (!valor) cache.delete(chave);
+      return valor;
+    },
+    (erro) => {
+      cache.delete(chave);
+      throw erro;
+    },
+  );
+  guardar(chave, pendente);
+  return pendente;
+}
+
+export type FormatoDeImagem = 'foto' | 'capa' | 'logo';
 
 /** Tamanho em pixels de cada uso, com folga para a impressão (~2×). */
 const FORMATOS: Record<FormatoDeImagem, (img: sharp.Sharp) => sharp.Sharp> = {
-  foto: (img) =>
-    img.resize(150, 195, { fit: 'cover' }).jpeg({ quality: 78 }),
+  foto: (img) => img.resize(150, 195, { fit: 'cover' }).jpeg({ quality: 78 }),
   capa: (img) =>
     img
       .resize(2000, 1400, { fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 82 }),
-  // a logo costuma ter fundo transparente: continua PNG
+  // A logo costuma ter fundo transparente: continua PNG. Sem a sobra em volta,
+  // que a deixava pequena e fora do centro no espaço dela
   logo: (img) =>
     img
+      .trim()
       .resize(1000, 1000, { fit: 'inside', withoutEnlargement: true })
       .png(),
-  // A mesma logo, na altura em que sai no cabeçalho (7mm; 160px é ~580 dpi).
-  // O Chrome embute a imagem do cabeçalho de novo em cada página: com a logo
-  // da capa ali, um quadrante de 15 páginas carregava 2 MB só de logo repetida.
-  cabecalho: (img) =>
-    img.resize({ height: 160, withoutEnlargement: true }).png(),
-  // crachá: 8,7 × 11 cm. A capa vai inteira atrás, cortada no formato dele
-  crachaFundo: (img) =>
-    img.resize(700, 880, { fit: 'cover' }).jpeg({ quality: 80 }),
-  // a logo sai com 100pt (35mm) de altura no crachá
-  crachaLogo: (img) =>
-    img
-      .resize(800, 420, { fit: 'inside', withoutEnlargement: true })
-      .png(),
-  // O papel rasgado já cortado no formato em que aparece (8,7cm × 140pt): o
-  // original é bem mais largo, e o `cover` do CSS jogava as laterais fora
-  // depois de o Chrome ter embutido tudo no PDF.
-  crachaPapel: (img) => img.resize(900, 512, { fit: 'cover' }).png(),
 };
 
-const EM_PNG: FormatoDeImagem[] = [
-  'logo',
-  'cabecalho',
-  'crachaLogo',
-  'crachaPapel',
-];
-
-/** Reduz um arquivo que já está em mãos (as artes fixas do crachá) */
-export async function reduzir(
+async function reduzir(
   original: Buffer,
   formato: FormatoDeImagem,
 ): Promise<string> {
   const reduzida = await FORMATOS[formato](sharp(original).rotate()).toBuffer();
-  const mime = EM_PNG.includes(formato) ? 'image/png' : 'image/jpeg';
+  const mime = formato === 'logo' ? 'image/png' : 'image/jpeg';
   return `data:${mime};base64,${reduzida.toString('base64')}`;
 }
 
-function baixarReduzida(
-  url: string,
-  formato: FormatoDeImagem,
-): Promise<string | null> {
-  const chave = `${formato}:${url}`;
-  const emCache = cache.get(chave);
-  if (emCache) return emCache;
+/**
+ * A logo para sair direto no papel claro, no tamanho em que cabe no
+ * certificado (60 × 19 mm a 300 dpi). As dos eventos são feitas para ir sobre a
+ * capa, e a toda branca (ou amarela) sumiria: nela, o claro vira escuro na
+ * mesma cor. A que tem partes escuras, ou fundo próprio, fica como é.
+ */
+export async function logoNoPapel(logo: string): Promise<string> {
+  const { data, info } = await sharp(Buffer.from(logo.split(',')[1], 'base64'))
+    .resize(709, 225, { fit: 'inside', withoutEnlargement: true })
+    .toColourspace('srgb')
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
 
-  const pendente = baixar(url, formato).then((dataUri) => {
-    // falha não fica guardada: a foto que não veio agora tenta de novo na
-    // próxima geração, em vez de sair com as iniciais até o servidor reiniciar
-    if (!dataUri) cache.delete(chave);
-    return dataUri;
-  });
+  let visiveis = 0;
+  let escuros = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 128) continue;
+    visiveis++;
+    if (Math.max(data[i], data[i + 1], data[i + 2]) < 200) escuros++;
+  }
+  const temFundo = visiveis > 0.95 * info.width * info.height;
 
-  guardar(chave, pendente);
-  return pendente;
+  if (!temFundo && escuros < 0.1 * visiveis) {
+    for (let i = 0; i < data.length; i += 4) {
+      // inverte só a claridade: branco vira preto, amarelo vira marrom
+      const soma =
+        Math.max(data[i], data[i + 1], data[i + 2]) +
+        Math.min(data[i], data[i + 1], data[i + 2]);
+      if (soma <= 255) continue;
+      for (let c = 0; c < 3; c++) data[i + c] += 255 - soma;
+    }
+  }
+
+  const png = await sharp(data, { raw: info }).png().toBuffer();
+  return `data:image/png;base64,${png.toString('base64')}`;
 }
 
 async function baixar(
@@ -162,8 +178,9 @@ export async function prepararImagens(
   async function trabalhador() {
     while (proximo < unicos.length) {
       const { url, formato } = unicos[proximo++];
-      const dataUri = await baixarReduzida(url, formato);
-      if (dataUri) resultado.set(`${formato}:${url}`, dataUri);
+      const chave = `${formato}:${url}`;
+      const dataUri = await comCache(chave, () => baixar(url, formato));
+      if (dataUri) resultado.set(chave, dataUri);
     }
   }
 

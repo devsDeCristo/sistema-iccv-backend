@@ -1,26 +1,25 @@
 /**
  * Layout do PDF de crachás: quatro por folha A4, 8,7 × 11 cm cada.
  *
- * É o mesmo desenho do crachá que o front montava com o react-pdf, medida por
- * medida — fundo, logo da igreja, logo do evento, o papel rasgado e o nome com o
- * QR dentro do rasgo. Os números em pt vêm de lá e estão explicados onde são
- * usados.
+ * Sai em dois documentos que o serviço junta: a arte, uma página do tamanho do
+ * crachá com o que é igual em todos (capa, fitas, logo do evento e marca), e
+ * as folhas, só com nome e QR. A arte entra uma vez no arquivo e cada crachá a
+ * reusa — ver `src/pdf/camadas.ts`.
  *
  * Tudo aqui é HTML em texto: nome e título passam por `escapeHtml`.
  */
-import * as QRCode from 'qrcode';
-import { escapeHtml } from '../quadrante/quadrante-pdf';
-import { linkDaFonte } from '../pdf/fonte';
-
-/**
- * O nome sai em Arimo, que tem as medidas da Helvetica em que o react-pdf o
- * desenhava; o título da folha, em Oswald, que era a fonte registrada lá.
- * Embutidas pelo servidor: no Docker não há Helvetica instalada.
- */
-export const URL_DA_FONTE =
-  'https://fonts.googleapis.com/css2?family=Arimo:wght@700&family=Oswald:wght@400&display=block';
+import { CoresDoEvento } from '../pdf/cores';
+import { escapeHtml } from '../pdf/escape-html';
+import { ModeloDeFitas, nomeNaFita } from '../pdf/fitas';
+import { letra } from '../pdf/letra';
+import { documentoPurim, marcaPurim, PAPEL, ROXO } from '../pdf/purim';
+import { qrEmSvg } from '../pdf/qr';
 
 const POR_FOLHA = 4;
+
+/** O crachá, em mm */
+const LARGURA = 87;
+const ALTURA = 110;
 
 export interface CrachaDoPdf {
   nome: string;
@@ -33,14 +32,17 @@ export interface FolhaDeCrachas {
   crachas: CrachaDoPdf[];
 }
 
-/** data URIs já reduzidos — ver `src/pdf/imagens.ts` */
-export interface ArtesDoCracha {
-  fundo: string;
-  logoDaIgreja: string;
-  papel: string;
-  /** ausente quando o evento não tem logo: o espaço fica vazio */
-  logoDoEvento?: string;
-}
+export const FITAS_DO_CRACHA: ModeloDeFitas = {
+  arte: 'fitas-cracha',
+  largura: LARGURA,
+  altura: ALTURA,
+  pixels: [981, 1240],
+  qualidade: 66,
+  alturaDaCapa: 52,
+  logo: { x: 43.5, y: 23.5, largura: 60, altura: 25 },
+  fita: { x: 36, y: 47.9, inclinacao: -0.062 },
+  letra: { tamanho: 2.9, espaco: 0.12 },
+};
 
 /**
  * O código do QR: o id do inscrito em hex maiúsculo, sem hífen — o mesmo que o
@@ -56,28 +58,12 @@ export function codigoDoCracha(userId?: string): string {
 }
 
 /**
- * QR em vetor, nível M e margem de 2 módulos — os mesmos parâmetros do
- * `qrcode.react` que o front usava. A margem é a zona de silêncio: o código
- * encosta na arte do crachá, e sem ela o leitor não engata.
+ * A margem de 2 módulos é a zona de silêncio: o código encosta na arte do
+ * crachá, e sem ela o leitor não engata.
  */
 export function qrDoCracha(userId?: string): string | null {
   const codigo = codigoDoCracha(userId);
-  if (!codigo) return null;
-
-  const { modules } = QRCode.create(codigo, { errorCorrectionLevel: 'M' });
-  const margem = 2;
-  const lado = modules.size + margem * 2;
-
-  let d = '';
-  for (let linha = 0; linha < modules.size; linha++) {
-    for (let coluna = 0; coluna < modules.size; coluna++) {
-      if (modules.get(linha, coluna)) {
-        d += `M${coluna + margem},${linha + margem}h1v1h-1z`;
-      }
-    }
-  }
-
-  return `<svg class="qr" viewBox="0 0 ${lado} ${lado}" shape-rendering="crispEdges"><path d="${d}" fill="#000"/></svg>`;
+  return codigo ? qrEmSvg(codigo, 2, '#000') : null;
 }
 
 function emPedacos<T>(itens: T[], tamanho: number): T[][] {
@@ -115,197 +101,206 @@ export function montarFolhas(
   return folhas;
 }
 
+// ----------------------------------------------------------------------- arte
+
 /**
- * A parte do crachá que é igual em todos: fundo, logos e papel rasgado.
+ * A página com a arte.
  *
- * Não vai em cada crachá. O Chrome a desenha uma vez (`htmlDaArte`), o
- * servidor fotografa, e cada crachá leva só a foto por baixo do nome e do QR.
- * Com as quatro imagens em cada crachá, a impressão as processava de novo em
- * cada cópia: 200 crachás levavam 9,5s para imprimir; com a foto, 0,1s. O
- * nome e o QR continuam em vetor, que é o que precisa de nitidez.
+ * @param foto a de `fotoComFitas`, já com a logo do evento
+ * @param temLogo sem ela, o nome do evento vai escrito no lugar
  */
-function camadasDaArte(artes: ArtesDoCracha): string {
-  return `
-      <img class="fundo" src="${artes.fundo}" alt="" />
-      <div class="topo">
-        <img class="logo-igreja" src="${artes.logoDaIgreja}" alt="" />
-        <div class="logo-evento">${
-          artes.logoDoEvento ? `<img src="${artes.logoDoEvento}" alt="" />` : ''
-        }</div>
-        <img class="papel" src="${artes.papel}" alt="" />
-      </div>`;
+export function htmlDaArte(
+  evento: { nome: string; cores: CoresDoEvento; temLogo: boolean },
+  foto: string,
+): string {
+  const { nome, cores, temLogo } = evento;
+  const corpo = nome.length > 70 ? 12 : nome.length > 34 ? 16 : 20;
+
+  return documentoPurim(
+    `
+    @page { size: ${LARGURA}mm ${ALTURA}mm; margin: 0; }
+    .arte {
+      position: relative; width: ${LARGURA}mm; height: ${ALTURA}mm;
+      overflow: hidden; background: ${PAPEL};
+    }
+    .foto { position: absolute; inset: .2mm; width: 86.6mm; height: 109.6mm; }
+    /* o nome para antes da linha de corte */
+    .na-fita { position: absolute; inset: 0; width: 100%; height: 100%; clip-path: inset(.3mm); }
+    .no-lugar-da-logo {
+      position: absolute; left: 8mm; right: 8mm; top: 5mm; height: 38mm;
+      display: grid; place-items: center; text-align: center;
+      color: #fff; font-size: ${corpo}pt; font-weight: 600; line-height: 1.15;
+      text-wrap: balance; overflow-wrap: anywhere;
+    }
+    .purim { position: absolute; left: 32.05mm; top: 100.13mm; width: 22.9mm; opacity: .5; }
+    /* a linha de corte */
+    .corte { position: absolute; inset: 0; border: 1px solid #dbdbdb; }`,
+    `
+    <div class="arte">
+      <img class="foto" src="${foto}" alt="" />
+      ${nomeNaFita(FITAS_DO_CRACHA, nome, cores)}
+      ${
+        temLogo
+          ? ''
+          : `<div class="no-lugar-da-logo"><span>${escapeHtml(
+              nome,
+            )}</span></div>`
+      }
+      ${marcaPurim()}
+      <div class="corte"></div>
+    </div>`,
+  );
 }
 
-/** @param arte a foto de `htmlDaArte`, o fundo de todos os crachás */
-function htmlDoCracha(cracha: CrachaDoPdf, arte: string): string {
+// --------------------------------------------------------------------- folhas
+
+/** O espaço do nome, em mm: a largura e a altura que sobra com e sem QR */
+const LARGURA_DO_NOME = 75;
+const ALTURA_DO_NOME = { comQr: 18.5, semQr: 38 };
+const ENTRELINHA = 1.1;
+const MM_POR_PT = 25.4 / 72;
+
+/** Em quantas linhas o texto cabe na largura; infinitas se uma palavra não cabe */
+function linhasDoNome(nome: string, corpo: number): number {
+  const largura = (texto: string) =>
+    letra(600).largura(texto, corpo) * MM_POR_PT;
+  const espaco = largura(' ');
+  let linhas = 1;
+  let usado = 0;
+  for (const palavra of nome.split(/\s+/)) {
+    const l = largura(palavra);
+    if (l > LARGURA_DO_NOME) return Infinity;
+    if (usado && usado + espaco + l > LARGURA_DO_NOME) {
+      linhas++;
+      usado = l;
+    } else {
+      usado += (usado ? espaco : 0) + l;
+    }
+  }
+  return linhas;
+}
+
+/**
+ * O maior tamanho, em pt, em que o nome cabe: o crachá é lido de longe. Letra
+ * grande quebra em até duas linhas; a menor aceita mais, antes de encolher de
+ * novo.
+ */
+export function corpoDoNome(nome: string, comQr: boolean): number {
+  const altura = comQr ? ALTURA_DO_NOME.comQr : ALTURA_DO_NOME.semQr;
+  for (let corpo = comQr ? 26 : 36; corpo > 8; corpo -= 2) {
+    const linhas = linhasDoNome(nome, corpo);
+    const maximo = corpo >= 20 ? 2 : corpo >= 14 ? 3 : 5;
+    if (linhas <= maximo && linhas * corpo * ENTRELINHA * MM_POR_PT <= altura) {
+      return corpo;
+    }
+  }
+  return 8;
+}
+
+function htmlDoCracha({ nome, qr }: CrachaDoPdf): string {
+  const limpo = nome.trim();
   return `
     <div class="cracha">
-      <img class="fundo" src="${arte}" alt="" />
-      <div class="nome-area${cracha.qr ? '' : ' sem-qr'}">
-        <div class="nome">${escapeHtml(cracha.nome)}</div>
-        ${cracha.qr ?? ''}
-      </div>
+      ${
+        limpo
+          ? `<div class="nome" style="font-size:${corpoDoNome(
+              limpo,
+              !!qr,
+            )}pt"><span>${escapeHtml(limpo)}</span></div>`
+          : '<div class="nome"><div class="a-mao"></div></div>'
+      }
+      ${qr ?? ''}
     </div>`;
 }
 
+const px = {
+  porMm: 96 / 25.4,
+  porPt: 96 / 72,
+};
+/** Em pt: a folha, o título dela e o vão entre as linhas de crachás */
+const MARGEM = 15;
+const TITULO = { corpo: 11, altura: 13.2, vao: 6 };
+const VAO = 10;
+
 /**
- * Um crachá só, sem nome nem QR, no canto da página: é ele que se fotografa
- * para servir de arte. Mesmo CSS das folhas, então as camadas caem no mesmo
- * lugar em que caíam em cada crachá.
+ * Onde a arte cai em cada folha, nos operadores do PDF: um `/Fundo Do` por
+ * crachá. O Chrome arredonda a caixa do crachá ao pixel; a mesma conta aqui
+ * mantém a arte na medida exata em que ele sai.
  */
-export function htmlDaArte(artes: ArtesDoCracha): string {
-  return documento(`<div class="cracha">${camadasDaArte(artes)}</div>`, false);
+export function arteNaFolha({ titulo, crachas }: FolhaDeCrachas): string {
+  const [l, a] = [LARGURA * px.porMm, ALTURA * px.porMm];
+  const ptPorPx = 1 / px.porPt;
+
+  return crachas
+    .map((_, i) => {
+      const x =
+        i % 2 ? 210 * px.porMm - MARGEM * px.porPt - l : MARGEM * px.porPt;
+      const y =
+        (MARGEM + (titulo ? TITULO.altura + TITULO.vao : 0)) * px.porPt +
+        Math.floor(i / 2) * (a + VAO * px.porPt);
+      const [x0, x1, y0, y1] = [x, x + l, y, y + a].map(Math.round);
+      const escalaX = (x1 - x0) / l;
+      const escalaY = (y1 - y0) / a;
+      const altura = 297 * px.porMm;
+      return `q ${escalaX.toFixed(6)} 0 0 ${escalaY.toFixed(6)} ${(
+        x0 * ptPorPx
+      ).toFixed(3)} ${((altura - y1) * ptPorPx).toFixed(3)} cm /Fundo Do Q`;
+    })
+    .join('\n');
 }
 
-export function htmlDosCrachas(folhas: FolhaDeCrachas[], arte: string): string {
-  const corpo = folhas
-    .map((folha) => {
-      // a folha incompleta leva lugares vazios: com `space-between`, o crachá
-      // sozinho na linha iria para o canto errado
-      const lugaresVazios = POR_FOLHA - folha.crachas.length;
+export function htmlDosCrachas(folhas: FolhaDeCrachas[]): string {
+  const larguraUtil = 595.28 - 2 * MARGEM - 2;
 
-      return `
+  return documentoPurim(
+    `
+    @page { size: A4; margin: 0; }
+    .folha {
+      width: 210mm; height: 297mm; padding: ${MARGEM}pt;
+      overflow: hidden; break-after: page;
+    }
+    .folha:last-child { break-after: auto; }
+    /* sempre uma linha: a altura do título decide onde a arte cai */
+    .titulo {
+      height: ${TITULO.altura}pt; line-height: ${TITULO.altura}pt;
+      margin: 0 0 ${TITULO.vao}pt; padding-left: 2pt;
+      font-weight: 600; color: #4a2368; white-space: nowrap;
+    }
+    .grade { display: grid; grid-template-columns: ${LARGURA}mm ${LARGURA}mm; justify-content: space-between; row-gap: ${VAO}pt; }
+
+    .cracha {
+      width: ${LARGURA}mm; height: ${ALTURA}mm; padding: 56mm 5mm 12mm;
+      display: flex; flex-direction: column; align-items: center;
+    }
+    .nome {
+      flex: 1; width: 100%; display: flex; align-items: center; justify-content: center;
+      font-weight: 600; line-height: ${ENTRELINHA}; text-align: center;
+      overflow-wrap: anywhere; text-wrap: balance;
+    }
+    /* o crachá em branco: a linha para escrever à mão */
+    .a-mao { width: 66mm; margin-top: 8mm; border-bottom: .25mm solid ${ROXO}; }
+    /* 29 módulos em 21,5mm dão ~0,74mm por módulo; o piso para a câmera é 0,63 */
+    .qr { flex: none; width: 21.5mm; height: 21.5mm; display: block; }`,
+    folhas
+      .map(({ titulo, crachas }) => {
+        const corpo =
+          titulo &&
+          Math.min(
+            TITULO.corpo,
+            larguraUtil / letra(600).largura(titulo, 1),
+          ).toFixed(2);
+        return `
         <section class="folha">
           ${
-            folha.titulo
-              ? `<div class="titulo">${escapeHtml(folha.titulo)}</div>`
+            titulo
+              ? `<div class="titulo" style="font-size:${corpo}pt">${escapeHtml(
+                  titulo,
+                )}</div>`
               : ''
           }
-          <div class="grade">
-            ${folha.crachas
-              .map((cracha) => htmlDoCracha(cracha, arte))
-              .join('')}
-            ${'<div class="cracha vazio"></div>'.repeat(lugaresVazios)}
-          </div>
+          <div class="grade">${crachas.map(htmlDoCracha).join('')}</div>
         </section>`;
-    })
-    .join('');
-
-  return documento(corpo, true);
-}
-
-/** A arte não tem texto: sem a fonte, a foto não espera por ela */
-function documento(corpo: string, comFonte: boolean): string {
-  return `<!DOCTYPE html>
-<html lang="pt-BR">
-  <head>
-    <meta charset="utf-8" />
-    ${comFonte ? linkDaFonte(URL_DA_FONTE) : ''}
-    <style>
-      @page { size: A4; margin: 0; }
-      * { box-sizing: border-box; }
-      html, body { margin: 0; }
-      body {
-        -webkit-print-color-adjust: exact;
-        print-color-adjust: exact;
-      }
-
-      .folha {
-        width: 210mm;
-        height: 297mm;
-        padding: 15pt;
-        overflow: hidden;
-        break-after: page;
-      }
-      .folha:last-child { break-after: auto; }
-      .titulo {
-        font-family: 'Oswald', sans-serif;
-        font-size: 11pt;
-        line-height: 1.2;
-        color: #555555;
-        text-transform: lowercase;
-        margin: 0 0 6pt;
-        padding-left: 2pt;
-      }
-      .grade {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-      }
-
-      .cracha {
-        position: relative;
-        width: 8.7cm;
-        height: 11cm;
-        margin-bottom: 10pt;
-        overflow: hidden;
-        border: 1px solid #dbdbdb;
-        display: flex;
-        flex-direction: column;
-        justify-content: center;
-        align-items: center;
-      }
-      .cracha.vazio { border: none; }
-      .fundo {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-      }
-
-      /* o topo fica centrado na altura do crachá, como no react-pdf: é essa
-         posição que põe o rasgo do papel onde o nome é desenhado */
-      .topo {
-        position: relative;
-        width: 100%;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-      }
-      .logo-igreja { height: 30pt; }
-      /* a caixa da logo tem altura fixa com ou sem logo: sem ela o papel
-         subiria 105pt e o nome sairia fora do rasgo */
-      .logo-evento {
-        height: 100pt;
-        margin-top: 5pt;
-        /* largura definida: sem ela o 70% da logo era calculado sobre ela
-           mesma, e a redução se aplicava duas vezes */
-        width: 100%;
-        display: flex;
-        justify-content: center;
-        align-items: center;
-      }
-      /* a logo ocupa 80% da caixa, centrada nela: é a caixa, e não a logo, que
-         segura o papel no lugar */
-      .logo-evento img { height: 80%; max-width: 80%; object-fit: contain; }
-      .papel {
-        width: 100%;
-        height: 140pt;
-        object-fit: cover;
-        opacity: 0.8;
-      }
-
-      /*
-       * Nome e QR centralizados dentro do rasgo do papel. A faixa clara do rasgo
-       * vai de 177,1pt a 273,6pt — centro em 225,4pt. Com QR o conjunto tem 82pt
-       * (24 do nome + 6 + 52 do QR), então o topo fica em 225,4 - 41 ≈ 184, e 190
-       * dá o respiro que o nome pede. Sem QR é só o nome: 225,4 - 12 ≈ 213.
-       */
-      .nome-area {
-        position: absolute;
-        top: 190pt;
-        left: 0;
-        right: 0;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-      }
-      .nome-area.sem-qr { top: 213pt; }
-      .nome {
-        width: 100%;
-        font-family: 'Arimo', 'Helvetica Neue', Helvetica, Arial, sans-serif;
-        font-weight: 700;
-        font-size: 20pt;
-        line-height: 1.2;
-        text-align: center;
-        color: #000;
-      }
-      /* 52pt para 29 células dá ~0,63mm por módulo, o piso para leitura por
-         câmera */
-      .qr { width: 52pt; height: 52pt; margin-top: 6pt; display: block; }
-    </style>
-  </head>
-  <body>${corpo}</body>
-</html>`;
+      })
+      .join(''),
+  );
 }
