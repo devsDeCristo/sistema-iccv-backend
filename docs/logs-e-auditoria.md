@@ -108,6 +108,7 @@ sistema MW):
 | `LoginAttempt` | é um registro por tentativa de entrada; auditar geraria uma linha de log por login, e o log de auditoria existe para contar o que as pessoas mudam, não quantas vezes entram |
 | `UserSession`, `SessionPageView` | o registro de sessões: o último acesso é regravado a cada minuto de uso e cada tela aberta é uma linha. Quem encerrou o quê fica na própria sessão (`endedById`) — ver `docs/sessoes.md` |
 | `Notification`, `NotificationRecipient` | uma notícia gera uma linha por membro, e ler é um clique no sininho — nada que alguém mudou |
+| `AnnouncementView` | uma linha por pessoa que fecha um aviso do sistema; não é mudança feita por alguém |
 
 ### Campos ocultados dentro do que é auditado (`REDACTED_FIELDS`)
 

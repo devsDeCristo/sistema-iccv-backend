@@ -340,6 +340,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
       //
       // As notificações saem pelo mesmo motivo: uma notícia gera uma linha
       // por membro, e ler é um clique no sininho — nada que alguém mudou.
+      // `AnnouncementView` é o mesmo: uma linha por pessoa que fecha um aviso.
       if (
         params.model === 'Log' ||
         params.model === 'PaymentLog' ||
@@ -349,6 +350,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
         params.model === 'SessionPageView' ||
         params.model === 'Notification' ||
         params.model === 'NotificationRecipient' ||
+        params.model === 'AnnouncementView' ||
         requestContext.getStore()?.semAuditoria
       ) {
         return next(params);

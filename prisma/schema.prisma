@@ -263,6 +263,7 @@ model User {
   identities         UserIdentity[]
   termsAcceptances   TermsAcceptance[]
   termsPublished     TermsDocument[]         @relation("TermsPublisher")
+  announcementViews  AnnouncementView[]
   /// Bloqueio da conta, quando houver — ver `UserBlock`
   block              UserBlock?              @relation("UserBlocked")
   /// Bloqueios que esta pessoa aplicou
@@ -1699,6 +1700,19 @@ model TermsDocument {
 
   @@index([publishedAt(sort: Desc)])
   @@map("terms_documents")
+}
+
+/// Cada aviso do sistema que a pessoa já fechou: é o que faz ele aparecer uma
+/// vez só, em qualquer aparelho. O aviso em si mora no front; aqui só o
+/// identificador dele ("cara-nova").
+model AnnouncementView {
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  announcement String
+  viewedAt     DateTime @default(now())
+
+  @@id([userId, announcement])
+  @@map("announcement_views")
 }
 
 /// Uma linha do livro-caixa da igreja: uma entrada ou uma saída.

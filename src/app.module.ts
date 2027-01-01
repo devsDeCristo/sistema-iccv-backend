@@ -9,6 +9,7 @@ import { QuadranteModule } from './quadrante/quadrante.module';
 import { CertificadoModule } from './certificado/certificado.module';
 import { CrachaModule } from './cracha/cracha.module';
 import { TermsModule } from './terms/terms.module';
+import { AvisosModule } from './avisos/avisos.module';
 import { AuthController } from './auth/auth.controller';
 import { AuthModule } from './auth/auth.module';
 import { PasswordResetModule } from './auth/password-reset/password-reset.module';
@@ -47,6 +48,7 @@ import { RequestContextInterceptor } from './middleware/request-context.middlewa
     CertificadoModule,
     CrachaModule,
     TermsModule,
+    AvisosModule,
     AuthModule,
     PasswordResetModule,
     CryptoModule,

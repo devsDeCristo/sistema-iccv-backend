@@ -16,6 +16,7 @@ valem nele, as rotas e onde está no código. Serve de contexto para quem
 | Solicitações (pedidos dos membros à igreja) | `src/solicitacoes` | [solicitacoes.md](solicitacoes.md) |
 | Oportunidades (vagas de emprego aos membros) | `src/oportunidades` | [oportunidades.md](oportunidades.md) |
 | Termos de Uso | `src/terms` | [termos.md](termos.md) |
+| Avisos do sistema (uma vez por pessoa) | `src/avisos` | [avisos.md](avisos.md) |
 | **Eventos** | | |
 | Eventos | `src/event` | [eventos.md](eventos.md) |
 | Inscrições | `src/event` | [inscricoes.md](inscricoes.md) |
