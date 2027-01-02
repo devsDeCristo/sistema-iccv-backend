@@ -1,8 +1,8 @@
 # Tesouraria (dizimistas, livro-caixa e Pluggy)
 
-Módulo de tesouraria de cada igreja: quem dizima nela (**dizimistas**) e o livro-caixa (**lançamentos**), com entradas e saídas lançadas à mão e importadas do extrato dos bancos pela Pluggy.
+Módulo de tesouraria de cada igreja: quem dizima nela (**dizimistas**) e o livro-caixa (**lançamentos**), com entradas e saídas lançadas à mão e importadas do extrato dos bancos — pela Pluggy ou por arquivo (Cora).
 
-Código: `src/tesouraria` (controller, `DizimistasService`, `LancamentosService`, `ConciliacaoService`, `PlanilhaService`, `categorias.ts`, `conciliacao.ts`, `planilha.ts`) e `src/pluggy/pluggy.service.ts` (leitura do extrato).
+Código: `src/tesouraria` (controller, `DizimistasService`, `LancamentosService`, `ConciliacaoService`, `PlanilhaService`, `ContasService`, `extrato/` (leitura do OFX e do CSV), `categorias.ts`, `conciliacao.ts`, `planilha.ts`) e `src/pluggy/pluggy.service.ts` (leitura do extrato).
 
 ## Quem acessa
 
@@ -49,6 +49,12 @@ O módulo do plano é o de Eventos (`ModuloGuard`). A pessoa se escolhe pela bus
 | `PATCH lancamentos/:id`                                         | Edita (no importado, só categoria, descrição e dizimista)                                 |
 | `DELETE lancamentos/:id`                                        | Apaga o manual; o importado não                                                           |
 | `POST lancamentos/importar`                                     | Importa o extrato da Pluggy                                                               |
+| `POST lancamentos/extrato/previa`                               | `{ arquivos: [{ nome, conteudo, contaId? }] }`: o que entraria. Não grava                 |
+| `POST lancamentos/extrato`                                      | O mesmo, mais `repetidosAceitos`: importa o extrato do Cora                               |
+| `GET lancamentos/extrato`                                       | As últimas 50 importações por arquivo                                                     |
+| `POST lancamentos/confirmar-dizimos`                            | `{ ids }`: confirma os dízimos sugeridos                                                  |
+| `GET contas` / `POST contas`                                    | As contas, com saldo e conferência / cadastra                                             |
+| `PATCH contas/:id` / `DELETE contas/:id`                        | Edita ou desliga / apaga a que não tem lançamento                                         |
 | `GET conciliacao?de&ate`                                        | As linhas do diff banco × manual do período, com resumo                                   |
 | `POST conciliacao`                                              | `{ bancoId, manualId }`: concilia um par                                                  |
 | `POST conciliacao/sugeridos?de&ate`                             | Concilia todos os pares sugeridos do período; devolve `{ conciliados }`                   |
@@ -67,12 +73,13 @@ As tesourarias de evento e de congregação têm rotas próprias (`TesourariasCo
 
 ## Lançamentos (`FinancialEntry`, tabela `financial_entries`)
 
-- `type` (`INCOME`/`EXPENSE`), `category`, `amount`, `date`, `description`, `method` (Pix, dinheiro, cartão, transferência, boleto, outra), `userId` (dizimista ou quem contribuiu), `source` (`MANUAL`/`PLUGGY`), e do extrato: `externalId`, `bankAccount` ("Sicredi · Conta corrente"), `payerName`.
+- `type` (`INCOME`/`EXPENSE`), `category`, `amount`, `date`, `description`, `method` (Pix, dinheiro, cartão, transferência, boleto, outra), `userId` (dizimista ou quem contribuiu), `source` (`MANUAL`/`PLUGGY`/`BANK_FILE`), e do extrato: `externalId`, `bankAccount` ("Sicredi · Conta corrente"), `payerName`.
 - **`amount` é `Decimal(12,2)`**, e não `Float` como os pagamentos de evento: o livro-caixa vive de somas (saldo do mês, total do ano), e soma de `Float` acumula erro de centavo. Sempre positivo; o sinal é o `type`. A API devolve número.
 - **`date` é `@db.Date`** (dia, sem hora). Entra e sai como `"AAAA-MM-DD"`, sem passar por fuso.
+- **`time`** é a hora em Brasília, `"HH:MM"`, e **nula quando não se sabe** — zero hora é um horário de verdade. `timeSource` diz de onde veio: a do banco (`BANK`) não muda; a que falta a tesouraria digita (`MANUAL`, com quem e quando). Vale também para o importado, em que a data é travada.
 - **Categorias** por tipo (`CATEGORIAS_POR_TIPO`): entradas — dízimo, oferta, doação, evento, outra entrada; saídas — água/luz/internet, aluguel, manutenção, salários e ajudas de custo, materiais, missões e ação social, evento, tarifas bancárias, outra saída. Categoria de um tipo num lançamento do outro é recusada (400).
 - **Lista** (`listar`): período padrão do dia 1 do mês até hoje (em Brasília); filtros de tipo, categoria, origem e busca (descrição, pagador ou nome do dizimista). Teto de 5.000 linhas (`cortado: true` avisa a tela). O **resumo** (entradas, saídas, saldo, dízimos) é do **período inteiro**, ignorando os outros filtros de propósito: os cards dizem quanto entrou e saiu, não quanto há na tabela filtrada.
-- **Importado do banco:** valor, data, tipo e forma são o que o extrato diz e não mudam (400 se tentar); categoria, descrição e dizimista sim. **Não se apaga**: o `externalId` dele é o que impede a mesma transação de voltar na próxima importação.
+- **Importado do banco** (`veioDoBanco`: Pluggy ou arquivo): valor, data, tipo e forma são o que o extrato diz e não mudam (400 se tentar); categoria, descrição e dizimista sim. **Não se apaga**: o `externalId` dele é o que impede a mesma transação de voltar na próxima importação.
 
 ## Importação do extrato (Pluggy)
 
@@ -98,6 +105,45 @@ As tesourarias de evento e de congregação têm rotas próprias (`TesourariasCo
 - Por enquanto a importação é **por botão**: não há webhook da Pluggy nem rotina agendada.
 - **A conta de cada movimento** (`account`) vem da **divisão dos bancos** da Pluggy (`splitByTreasury` + `itemAccounts`, `contaDoBanco`): sem divisão, tudo é da Administrativa; com ela, cada banco (Item) é da Administrativa, de Eventos ou de Congregações, e o movimento guarda o banco de onde veio (`bankItemId`). Movimento das contas de Eventos e de Congregações **não** vira dízimo nem fica ligado a membro (`OTHER_INCOME`/`OTHER_EXPENSE`): a categoria dele é a da alocação. Salvar a divisão reconta a conta dos movimentos já importados pelo banco de onde vieram (os de antes do `bankItemId` ficam na Administrativa).
 
+## Dízimo é sugestão até alguém confirmar
+
+Tudo o que o sistema classifica sozinho como dízimo, da Pluggy ou de arquivo, nasce com `needsConfirmation`. O dinheiro conta nas entradas; **no total de dízimos e nos números do dizimista, não**, até a tesouraria confirmar (`POST lancamentos/confirmar-dizimos`, um ou vários). O resumo traz `dizimosAConfirmar` (quantidade e valor).
+
+- Trocar a categoria ou conciliar com um manual também decide. Salvar o lançamento com a mesma categoria não confirma.
+- Decidido por uma pessoa (`classifiedAt`/`classifiedById`), nenhuma importação muda mais a categoria.
+- O que já estava no banco antes desta regra continua contando: a coluna nasce `false`.
+
+## Contas (`BankAccount`) e saldo
+
+Onde o dinheiro está: conta de banco (`CHECKING`), espécie (`CASH`) ou capital da cooperativa (`SHARES`). **De quem** ele é continua sendo a tesouraria do lançamento (`account`).
+
+- **Saldo** = saldo inicial (no fim do dia `openingDate`) + o que entrou − o que saiu depois dele, de qualquer tesouraria. O manual já conciliado não conta: conta o par dele.
+- **Conferência:** o saldo que o banco informou no último OFX contra o do sistema no mesmo dia. Diferença é extrato faltando no meio, ou manual que não está no banco.
+- Com extrato importado, o banco e o número não mudam (409). Com lançamento, não se apaga: desliga-se.
+- O lançamento da Pluggy ainda não tem conta (`bankAccountId` nulo).
+
+## Extrato por arquivo (Cora)
+
+O Cora não está na Pluggy: entra pelo **OFX** e pelo **CSV** que o app dele exporta (`src/tesouraria/extrato`, com teste). Arquivo de outro banco é recusado com a explicação. A prévia e a importação são a mesma conta; a importação é tudo ou nada, e uma por vez em cada igreja (trava no Postgres).
+
+| | OFX | CSV |
+| --- | --- | --- |
+| Código do lançamento (`FITID`) | sim, e não muda entre exportações | não |
+| Conta e saldo | sim | não (a pessoa escolhe a conta, se houver mais de uma) |
+| Mensagem do Pix | não | sim |
+| Hora | não | não |
+
+- **Não duplica** (`planejar`, em `plano.ts`), e nunca por dia nem por período — o dia exportado pela metade perderia o resto:
+  - OFX: o código decide. O que entrou antes por CSV recebe o código em vez de duplicar;
+  - CSV: compara dia, valor, operação, nome e documento, **contando** os iguais (dois no arquivo e um no sistema: entra um), e completa a mensagem do Pix;
+  - igual a um já importado, com outro código e fora do arquivo: **possível repetido**. Não entra até a pessoa dizer que é outro pagamento (`repetidosAceitos`).
+- **A data do OFX** vem como `AAAAMMDD000000[0:GMT]`: o dia são os dígitos, sem converter (converter jogaria tudo para a véspera), e a hora zerada é "sem hora".
+- **O saldo do OFX** exportado no próprio último dia é o da hora da exportação. O leitor desconta o que se moveu nesse dia e guarda o saldo da véspera, que não muda mais.
+- **Classificação** (`classificarEntrada`): o CPF acha o membro; a mensagem do Pix ("dízimo", "oferta") vale mais que o valor. Só na conta da Administrativa.
+- **O arquivo não é guardado** (tem nome e CPF): fica o registro em `BankStatementImport`. `counterpartyDocument` e `pixMessage` não vão para o log (`REDACTED_FIELDS`), e o documento não vai para a tela.
+
+**Ainda não trata:** transferência entre contas da própria igreja entra como entrada de um lado e saída do outro. Ver a etapa de transferências em `docs/tesouraria-2027.md`.
+
 ## Planilha de dízimos
 
 Para trazer o histórico de quem já dizimava antes do sistema: uma planilha com uma linha por pessoa e o total de cada mês (jan a dez). A tela lê o arquivo (xlsx, no navegador) e manda só nomes e números.
@@ -110,11 +156,11 @@ Para trazer o histórico de quem já dizimava antes do sistema: uma planilha com
 
 ## Conciliação
 
-**O banco é a fonte; o lançamento manual fica para o que o banco não vê** (o dinheiro em espécie). Os dois contam nos totais. Quando o mesmo dinheiro está duas vezes — o Pix que veio do extrato (`PLUGGY`) e o lançamento que alguém fez à mão (`MANUAL`) —, conciliar liga os dois. O manual que nunca vai aparecer no extrato é marcado **"não consta no banco"**.
+**O banco é a fonte; o lançamento manual fica para o que o banco não vê** (o dinheiro em espécie). Os dois contam nos totais. Quando o mesmo dinheiro está duas vezes — o Pix que veio do extrato (`PLUGGY` ou `BANK_FILE`) e o lançamento que alguém fez à mão (`MANUAL`) —, conciliar liga os dois. O manual que nunca vai aparecer no extrato é marcado **"não consta no banco"**.
 
 - **Modelo:** o manual aponta para o do banco — `reconciledWithId` (único: uma transação do banco concilia com um manual só; `SetNull` se o do banco sumir), `reconciledAt`, `reconciledById`. O status `conciliado` de um lançamento (na lista e no filtro) vale para as duas pontas.
 - **Conta uma vez:** o manual conciliado sai dos totais — o resumo de Lançamentos e os números de Dizimistas ignoram `reconciledWithId` preenchido; vale o do banco. Na tabela os dois continuam aparecendo.
-- **Conciliar** (`conciliar`): os dois da igreja da rota (404), banco do lado `PLUGGY` e manual do lado `MANUAL` (400), mesmo tipo (400), nenhum dos dois já conciliado (409; a corrida entre duas pessoas também dá 409 pelo índice único). Valor e data **podem** diferir: valem os do extrato. O do banco **herda a categoria e o dizimista** do manual — é a classificação que a pessoa deu, e o dízimo passa a contar pelo do banco.
+- **Conciliar** (`conciliar`): os dois da igreja da rota (404), banco do lado do extrato e manual do lado `MANUAL` (400), mesmo tipo (400), nenhum dos dois já conciliado (409; a corrida entre duas pessoas também dá 409 pelo índice único). Valor e data **podem** diferir: valem os do extrato. O do banco **herda a categoria e o dizimista** do manual — é a classificação que a pessoa deu, e o dízimo passa a contar pelo do banco.
 - **Desfazer:** o manual volta a contar; a categoria que o banco herdou fica.
 - **Sugestão** (`sugerirPares`, em `conciliacao.ts`, com teste): entre os pendentes, mesmo tipo, mesmo valor ao centavo e datas a até 3 dias. Cada lançamento entra em um par só; com mais de um candidato vence a data mais próxima e, no empate, o mesmo dizimista. Não grava nada: "conciliar sugestões" grava os pares da lista.
 - **Não consta no banco** (`marcarNaoConsta`): `PUT conciliacao/:manualId/nao-consta` marca, `DELETE` desmarca. Só lançamento `MANUAL` (400) e não conciliado (409). Grava `notInBankAt` e `notInBankById`. O marcado sai da fila e das sugestões, e do filtro "pendente" de Lançamentos; **continua nos totais**, como todo manual sem par. Conciliar um marcado apaga a marca (o banco mostrou que constava). Na tela, `naoConstaNoBanco` em cada lançamento.
@@ -153,6 +199,8 @@ Para trazer o histórico de quem já dizimava antes do sistema: uma planilha com
 `FinancialEntry` passa pelo log de auditoria como as outras tabelas, com o rótulo "Lançamento da tesouraria" (`MODEL_LABELS`), e é tabela principal (`MAIN_MODELS`); o valor do dízimo aparece nas alterações de "Cadastro". O rótulo "Dizimista" (`Tither`) ficou só para as linhas antigas do log. A importação grava um `createMany` só.
 
 ## Migration
+
+`20270102100000_contas_e_extrato_por_arquivo`: cria `bank_accounts` e `bank_statement_imports`, e só **adiciona** colunas em `financial_entries` (nulas, ou `false` em `needsConfirmation`). Nada existente muda de valor. Testada aplicando todas as migrations num Postgres vazio e importando contra ele. **Não foi aplicada em banco nenhum.**
 
 `20261012170000_tesourarias`: os enums `TreasuryAccount` e `TreasuryKind`; `splitByTreasury` e `itemAccounts` na Pluggy (sem divisão por padrão); `account` (padrão `ADMINISTRATIVE`) e `bankItemId` em `financial_entries`; e as tabelas `treasuries`, `treasury_allocations`, `treasury_entries` e `treasury_payment_links`. Nada existente muda de valor: o que já foi importado nasce da Administrativa. Testada aplicando todas as migrations num Postgres vazio e rodando o fluxo inteiro contra ele (criar, distribuir e ratear, conciliar e desfazer, sugestão, não consta, fechar, tesoureiro completo, a Administrativa sem o distribuído, a conta de Eventos com a divisão).
 

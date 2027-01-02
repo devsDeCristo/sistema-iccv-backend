@@ -7,7 +7,6 @@ import {
 } from '@nestjs/common';
 import {
   EventTreasurerKind,
-  FinancialEntrySource,
   FinancialEntryType,
   PaymentReceived,
   PaymentStatus,
@@ -19,7 +18,7 @@ import { PrismaService } from 'src/prisma/prisma.service';
 import { ADMIN_AREA_ROLES } from 'src/auth/roles';
 import { churchIdsComPerfil, isSuperAdmin } from 'src/auth/tenant';
 import { contaDoBanco } from 'src/pluggy/pluggy.service';
-import { diaEmBrasilia } from './categorias';
+import { DO_BANCO, diaEmBrasilia } from './categorias';
 import { sugerirPares } from './conciliacao';
 import { doDia, paraDia } from './dizimistas.service';
 import {
@@ -558,7 +557,7 @@ export class TesourariasService {
     }
 
     const movimento = await this.prisma.financialEntry.findFirst({
-      where: { id: movimentoId, churchId, source: FinancialEntrySource.PLUGGY },
+      where: { id: movimentoId, churchId, source: { in: DO_BANCO } },
       select: { type: true, amount: true },
     });
     if (!movimento) throw new NotFoundException('Movimento não encontrado');
@@ -796,7 +795,7 @@ export class TesourariasService {
       where: {
         churchId,
         account,
-        source: FinancialEntrySource.PLUGGY,
+        source: { in: DO_BANCO },
         bankAccount: { not: null },
       },
       distinct: ['bankAccount'],
@@ -814,7 +813,7 @@ export class TesourariasService {
       where: {
         churchId,
         account,
-        source: FinancialEntrySource.PLUGGY,
+        source: { in: DO_BANCO },
         date: { gte: paraDia(desde) },
         // na conta única, o que a Administrativa já conciliou é dela
         ...(account === TreasuryAccount.ADMINISTRATIVE
@@ -849,7 +848,7 @@ export class TesourariasService {
         id: movimentoId,
         churchId,
         account,
-        source: FinancialEntrySource.PLUGGY,
+        source: { in: DO_BANCO },
       },
       select: { amount: true, allocations: { select: { amount: true } } },
     });

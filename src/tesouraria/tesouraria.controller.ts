@@ -23,8 +23,15 @@ import { DizimistasService } from './dizimistas.service';
 import { LancamentosService } from './lancamentos.service';
 import { ConciliacaoService } from './conciliacao.service';
 import { PlanilhaService } from './planilha.service';
+import { ContasService } from './contas.service';
+import { ExtratoService } from './extrato/extrato.service';
 import {
+  AtualizarContaDto,
+  ConfirmarDizimosDto,
   CreateEntryDto,
+  CriarContaDto,
+  ExtratosDto,
+  ImportarExtratosDto,
   ListEntriesQuery,
   ListTithersQuery,
   ValorDoDizimoDto,
@@ -59,6 +66,8 @@ export class TesourariaController {
     private readonly lancamentos: LancamentosService,
     private readonly conciliacao: ConciliacaoService,
     private readonly planilha: PlanilhaService,
+    private readonly contas: ContasService,
+    private readonly extrato: ExtratoService,
   ) {}
 
   // ---- dizimistas ----------------------------------------------------------
@@ -126,6 +135,85 @@ export class TesourariaController {
       dto.linhas,
       req.user?.userId,
     );
+  }
+
+  // ---- contas ---------------------------------------------------------------
+
+  @ApiOperation({
+    summary: 'Contas da igreja, com o saldo de cada uma',
+    description: 'E a conferência com o saldo que o banco informou no extrato.',
+  })
+  @Get('contas')
+  listarContas(@Param('churchId') churchId: string) {
+    return this.contas.listar(churchId);
+  }
+
+  @ApiOperation({ summary: 'Cadastra uma conta' })
+  @Post('contas')
+  criarConta(
+    @Param('churchId') churchId: string,
+    @Body() dto: CriarContaDto,
+    @Req() req: any,
+  ) {
+    return this.contas.criar(churchId, dto, req.user?.userId);
+  }
+
+  @ApiOperation({ summary: 'Edita ou desliga uma conta' })
+  @Patch('contas/:id')
+  atualizarConta(
+    @Param('churchId') churchId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AtualizarContaDto,
+    @Req() req: any,
+  ) {
+    return this.contas.atualizar(churchId, id, dto, req.user?.userId);
+  }
+
+  @ApiOperation({ summary: 'Apaga uma conta sem lançamentos' })
+  @Delete('contas/:id')
+  @HttpCode(204)
+  async removerConta(
+    @Param('churchId') churchId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    await this.contas.remover(churchId, id);
+  }
+
+  // ---- extrato por arquivo ---------------------------------------------------
+
+  @ApiOperation({ summary: 'As últimas importações de extrato por arquivo' })
+  @Get('lancamentos/extrato')
+  historicoDoExtrato(@Param('churchId') churchId: string) {
+    return this.extrato.historico(churchId);
+  }
+
+  @ApiOperation({
+    summary: 'Extrato do Cora (OFX ou CSV): o que entraria',
+    description:
+      'Novos, já importados, possíveis repetidos e o saldo. Não grava nada.',
+  })
+  @Post('lancamentos/extrato/previa')
+  @HttpCode(200)
+  previaDoExtrato(
+    @Param('churchId') churchId: string,
+    @Body() dto: ExtratosDto,
+  ) {
+    return this.extrato.previa(churchId, dto);
+  }
+
+  @ApiOperation({
+    summary: 'Importa o extrato do Cora (OFX ou CSV)',
+    description:
+      'Não duplica, nem entre períodos que se cruzam, nem entre OFX e CSV.',
+  })
+  @Post('lancamentos/extrato')
+  @HttpCode(200)
+  importarExtrato(
+    @Param('churchId') churchId: string,
+    @Body() dto: ImportarExtratosDto,
+    @Req() req: any,
+  ) {
+    return this.extrato.importar(churchId, dto, req.user?.userId);
   }
 
   // ---- conciliação ---------------------------------------------------------
@@ -236,6 +324,24 @@ export class TesourariaController {
     @Req() req: any,
   ) {
     return this.lancamentos.criar(churchId, dto, req.user?.userId);
+  }
+
+  @ApiOperation({
+    summary: 'Confirma que os dízimos sugeridos são dízimo',
+    description: 'Antes disso eles não contam no total de dízimos.',
+  })
+  @Post('lancamentos/confirmar-dizimos')
+  @HttpCode(200)
+  confirmarDizimos(
+    @Param('churchId') churchId: string,
+    @Body() dto: ConfirmarDizimosDto,
+    @Req() req: any,
+  ) {
+    return this.lancamentos.confirmarDizimos(
+      churchId,
+      dto.ids,
+      req.user?.userId,
+    );
   }
 
   @ApiOperation({

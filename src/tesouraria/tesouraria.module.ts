@@ -6,6 +6,8 @@ import { DizimistasService } from './dizimistas.service';
 import { LancamentosService } from './lancamentos.service';
 import { ConciliacaoService } from './conciliacao.service';
 import { PlanilhaService } from './planilha.service';
+import { ContasService } from './contas.service';
+import { ExtratoService } from './extrato/extrato.service';
 import { TesourariasController } from './tesourarias.controller';
 import { TesourariasService } from './tesourarias.service';
 
@@ -17,6 +19,8 @@ import { TesourariasService } from './tesourarias.service';
     LancamentosService,
     ConciliacaoService,
     PlanilhaService,
+    ContasService,
+    ExtratoService,
     TesourariasService,
   ],
 })

@@ -27,6 +27,9 @@ model Church {
   /// Módulo de tesouraria: o livro-caixa da igreja. Os dizimistas são os
   /// membros (`members`) — todo membro é um dizimista em potencial.
   financialEntries   FinancialEntry[]
+  /// Onde o dinheiro está: bancos, espécie e capital. Ver `BankAccount`.
+  bankAccounts       BankAccount[]
+  statementImports   BankStatementImport[]
   /// Membros: quem é desta igreja, quem pediu para entrar e as famílias
   members            User[]                  @relation("MemberOf")
   membershipRequests User[]                  @relation("MembershipRequest")
@@ -977,7 +980,8 @@ model PluggyIntegration {
   /// Client ID mascarado para a tela. O secret nunca volta.
   credentialsHint Json?
 
-  /// Uma conexão por banco no MeuPluggy (Sicredi, Cora, PagBank). Não é
+  /// Uma conexão por banco no MeuPluggy (Sicredi, PagBank). O Cora não está no
+  /// Open Finance da Pluggy: entra por arquivo (`BankStatementImport`). Não é
   /// segredo: sem o clientSecret não abre nada. É por aqui que o webhook, que
   /// só traz o `itemId`, encontra a igreja.
   itemIds String[] @default([])
@@ -1742,9 +1746,42 @@ model FinancialEntry {
   externalId  String?
   /// De que conta veio, para a tela: "Sicredi · Conta corrente"
   bankAccount String?
-  /// Nome de quem pagou, como veio do banco (Pix, TED). Ajuda a conferir o
-  /// que não casou com nenhum dizimista.
+  /// Nome da outra ponta, como veio do banco: quem pagou, na entrada; quem
+  /// recebeu, na saída do extrato por arquivo. Ajuda a conferir o que não
+  /// casou com nenhum dizimista.
   payerName   String?
+  /// CPF ou CNPJ da outra ponta, só dígitos. Não vai para a tela nem para o
+  /// log: serve para achar o membro.
+  counterpartyDocument String?
+  /// A mensagem que a pessoa escreveu no Pix (só o CSV do Cora traz). É
+  /// pista para classificar, nunca classifica sozinha.
+  pixMessage           String?
+
+  /// Hora "HH:MM" no horário de Brasília. Nula quando não se sabe: zero hora é
+  /// um horário de verdade, e por isso não serve de "sem hora".
+  time        String?    @db.VarChar(5)
+  /// De onde veio a hora. A do banco não muda; a que falta a tesouraria digita.
+  timeSource  TimeSource?
+  timeSetAt   DateTime?
+  timeSetById String?
+
+  /// Onde o dinheiro está. Não diz de quem ele é: isso é `account`. Nula nos
+  /// lançamentos da Pluggy e nos manuais sem conta.
+  bankAccountId  String?
+  bankAccountRef BankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: NoAction)
+  /// A importação de arquivo que criou este lançamento
+  importId       String?
+  import         BankStatementImport? @relation(fields: [importId], references: [id], onDelete: SetNull)
+  /// Resumo do conteúdo (dia, valor, operação, nome e documento) do que veio
+  /// por arquivo. É por ele que o CSV, que não traz código, não duplica o OFX.
+  contentKey     String?
+
+  /// O sistema sugeriu dízimo e ninguém confirmou ainda: não conta como dízimo
+  needsConfirmation Boolean   @default(false)
+  /// Quando uma pessoa deu a categoria (confirmou, trocou ou conciliou). Com
+  /// isto preenchido, nenhuma sugestão mexe mais no lançamento.
+  classifiedAt      DateTime?
+  classifiedById    String?
 
   /// Conciliação: no lançamento **manual**, a transação do banco (Pluggy)
   /// que é o mesmo dinheiro. Um para um (`@unique`): cada transação concilia
@@ -1790,8 +1827,93 @@ model FinancialEntry {
   @@unique([churchId, externalId])
   @@index([churchId, date])
   @@index([churchId, account, date])
+  @@index([bankAccountId, date])
   @@index([userId])
   @@map("financial_entries")
+}
+
+/// Onde o dinheiro da igreja está: uma conta de banco, o caixa em espécie ou o
+/// capital da cooperativa. O saldo sai do saldo inicial mais os lançamentos
+/// desta conta, de qualquer tesouraria — é o que se compara com o extrato.
+model BankAccount {
+  id       String          @id @default(uuid())
+  churchId String
+  /// "Cora", "Caixa", "Capital social Sicredi"
+  name     String
+  kind     BankAccountKind @default(CHECKING)
+
+  /// Banco, agência e número como o OFX traz: é como o arquivo acha a conta.
+  /// O código vai sem zeros à esquerda ("403" é o Cora).
+  bankCode String?
+  branch   String?
+  number   String?
+
+  /// De qual tesouraria é, a princípio, o que entra por esta conta. Trocar
+  /// vale para as próximas importações.
+  treasury TreasuryAccount @default(ADMINISTRATIVE)
+
+  /// Saldo no fim do dia `openingDate`. Os lançamentos contam do dia seguinte.
+  openingBalance Decimal  @default(0) @db.Decimal(12, 2)
+  openingDate    DateTime @db.Date
+
+  /// Desligada some das escolhas; o histórico fica
+  active Boolean @default(true)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  createdById String?
+  updatedById String?
+
+  church  Church                @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  entries FinancialEntry[]
+  imports BankStatementImport[]
+
+  @@unique([churchId, bankCode, number])
+  @@map("bank_accounts")
+}
+
+enum BankAccountKind {
+  CHECKING
+  CASH
+  SHARES
+}
+
+/// Cada arquivo de extrato importado. O arquivo não é guardado — tem nome e CPF
+/// de quem pagou —; ficam o período, o saldo e os números.
+model BankStatementImport {
+  id            String          @id @default(uuid())
+  churchId      String
+  bankAccountId String
+  format        StatementFormat
+  fileName      String
+
+  periodStart DateTime @db.Date
+  periodEnd   DateTime @db.Date
+  /// Saldo que o banco informa (só o OFX), e de que dia
+  closingBalance Decimal?  @db.Decimal(12, 2)
+  closingDate    DateTime? @db.Date
+
+  readCount     Int
+  createdCount  Int
+  existingCount Int
+  /// lançamentos que já existiam e ganharam a mensagem do Pix ou o código
+  enrichedCount Int @default(0)
+
+  createdAt   DateTime @default(now())
+  createdById String?
+
+  church      Church           @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  bankAccount BankAccount      @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
+  entries     FinancialEntry[]
+
+  @@index([bankAccountId, periodEnd])
+  @@index([churchId, createdAt])
+  @@map("bank_statement_imports")
+}
+
+enum StatementFormat {
+  OFX
+  CSV
 }
 
 enum FinancialEntryType {
@@ -1804,6 +1926,13 @@ enum FinancialEntryType {
 enum FinancialEntrySource {
   MANUAL
   PLUGGY
+  /// Extrato por arquivo (OFX ou CSV)
+  BANK_FILE
+}
+
+enum TimeSource {
+  BANK
+  MANUAL
 }
 
 enum FinancialMethod {

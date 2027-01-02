@@ -58,6 +58,8 @@ export class DizimistasService {
             churchId,
             type: FinancialEntryType.INCOME,
             category: FinancialCategory.TITHE,
+            // o sugerido só conta depois que alguém confirma
+            needsConfirmation: false,
             userId: { in: membros.map((m) => m.id) },
             // o manual conciliado já conta pelo do banco, que herdou o dizimista
             reconciledWithId: null,

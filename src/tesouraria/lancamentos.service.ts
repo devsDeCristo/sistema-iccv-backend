@@ -11,15 +11,18 @@ import {
   FinancialEntry,
   FinancialEntrySource,
   FinancialEntryType,
+  TimeSource,
   TreasuryAccount,
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { PluggyService, contaDoBanco } from 'src/pluggy/pluggy.service';
 import {
+  DO_BANCO,
   categoriaCabeNoTipo,
   diaEmBrasilia,
   lancamentoDaTransacao,
+  veioDoBanco,
 } from './categorias';
 import { arredondar, doDia, paraDia } from './dizimistas.service';
 import {
@@ -32,6 +35,7 @@ import {
 export const PARA_TELA = {
   user: { select: { id: true, fullName: true } },
   reconciledBy: { select: { id: true } },
+  bankAccountRef: { select: { id: true, name: true } },
 } satisfies Prisma.FinancialEntryInclude;
 
 /**
@@ -45,6 +49,16 @@ export const CONTA_NOS_TOTAIS = { reconciledWithId: null };
  * Congregações (com a divisão da Pluggy) são das tesourarias de lá.
  */
 export const DA_ADMINISTRATIVA = { account: TreasuryAccount.ADMINISTRATIVE };
+
+/**
+ * O dízimo que o sistema sugeriu e ninguém confirmou. Entra nas entradas (o
+ * dinheiro entrou), e não no total de dízimos. O conciliado fica de fora: a
+ * pessoa já disse o que é.
+ */
+export const DIZIMO_A_CONFIRMAR: Prisma.FinancialEntryWhereInput = {
+  category: FinancialCategory.TITHE,
+  needsConfirmation: true,
+};
 
 /** Filtro do status de conciliação: dos dois lados do vínculo */
 const CONCILIADO: Prisma.FinancialEntryWhereInput = {
@@ -109,59 +123,77 @@ export class LancamentosService {
     };
     const busca = q.busca?.trim();
 
-    const [lancamentos, porTipo, dizimos, distribuidos] = await Promise.all([
-      this.prisma.financialEntry.findMany({
-        where: {
-          ...doPeriodo,
-          ...(q.type ? { type: q.type } : {}),
-          ...(q.category ? { category: q.category } : {}),
-          ...(q.source ? { source: q.source } : {}),
-          ...(q.conciliacao === 'conciliado' ? CONCILIADO : {}),
-          ...(q.conciliacao === 'pendente' ? PENDENTE : {}),
-          ...(busca
-            ? {
-                OR: [
-                  { description: { contains: busca, mode: 'insensitive' } },
-                  { payerName: { contains: busca, mode: 'insensitive' } },
-                  {
-                    user: {
-                      fullName: { contains: busca, mode: 'insensitive' },
+    const [lancamentos, porTipo, dizimos, aConfirmar, distribuidos] =
+      await Promise.all([
+        this.prisma.financialEntry.findMany({
+          where: {
+            ...doPeriodo,
+            ...(q.type ? { type: q.type } : {}),
+            ...(q.category ? { category: q.category } : {}),
+            ...(q.source ? { source: q.source } : {}),
+            ...(q.conciliacao === 'conciliado' ? CONCILIADO : {}),
+            ...(q.conciliacao === 'pendente' ? PENDENTE : {}),
+            ...(q.contaId ? { bankAccountId: q.contaId } : {}),
+            ...(q.pendencia === 'hora'
+              ? { time: null, AND: { source: { in: DO_BANCO } } }
+              : {}),
+            ...(q.pendencia === 'dizimo' ? { AND: DIZIMO_A_CONFIRMAR } : {}),
+            ...(busca
+              ? {
+                  OR: [
+                    { description: { contains: busca, mode: 'insensitive' } },
+                    { payerName: { contains: busca, mode: 'insensitive' } },
+                    {
+                      user: {
+                        fullName: { contains: busca, mode: 'insensitive' },
+                      },
                     },
-                  },
-                ],
-              }
-            : {}),
-        },
-        include: PARA_TELA,
-        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
-        take: LIMITE,
-      }),
-      this.prisma.financialEntry.groupBy({
-        by: ['type'],
-        where: { ...doPeriodo, ...CONTA_NOS_TOTAIS },
-        _sum: { amount: true },
-      }),
-      this.prisma.financialEntry.aggregate({
-        where: {
-          ...doPeriodo,
-          ...CONTA_NOS_TOTAIS,
-          category: FinancialCategory.TITHE,
-        },
-        _sum: { amount: true },
-      }),
-      // sem a divisão dos bancos, o evento e a congregação distribuem do
-      // extrato daqui: o que foi para eles sai dos totais da Administrativa
-      this.prisma.treasuryAllocation.findMany({
-        where: { entry: { ...doPeriodo, ...CONTA_NOS_TOTAIS } },
-        select: {
-          amount: true,
-          entry: { select: { type: true, category: true } },
-        },
-      }),
-    ]);
+                  ],
+                }
+              : {}),
+          },
+          include: PARA_TELA,
+          orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+          take: LIMITE,
+        }),
+        this.prisma.financialEntry.groupBy({
+          by: ['type'],
+          where: { ...doPeriodo, ...CONTA_NOS_TOTAIS },
+          _sum: { amount: true },
+        }),
+        this.prisma.financialEntry.aggregate({
+          where: {
+            ...doPeriodo,
+            ...CONTA_NOS_TOTAIS,
+            category: FinancialCategory.TITHE,
+            needsConfirmation: false,
+          },
+          _sum: { amount: true },
+        }),
+        this.prisma.financialEntry.aggregate({
+          where: { ...doPeriodo, ...CONTA_NOS_TOTAIS, ...DIZIMO_A_CONFIRMAR },
+          _sum: { amount: true },
+          _count: { _all: true },
+        }),
+        // sem a divisão dos bancos, o evento e a congregação distribuem do
+        // extrato daqui: o que foi para eles sai dos totais da Administrativa
+        this.prisma.treasuryAllocation.findMany({
+          where: { entry: { ...doPeriodo, ...CONTA_NOS_TOTAIS } },
+          select: {
+            amount: true,
+            entry: {
+              select: { type: true, category: true, needsConfirmation: true },
+            },
+          },
+        }),
+      ]);
 
     const distribuido = (
-      filtro: (e: { type: string; category: string }) => boolean,
+      filtro: (e: {
+        type: string;
+        category: string;
+        needsConfirmation: boolean;
+      }) => boolean,
     ) =>
       distribuidos
         .filter((d) => filtro(d.entry))
@@ -181,8 +213,16 @@ export class LancamentosService {
         saldo: arredondar(entradas - saidas),
         dizimos: arredondar(
           Number(dizimos._sum.amount ?? 0) -
-            distribuido((e) => e.category === FinancialCategory.TITHE),
+            distribuido(
+              (e) =>
+                e.category === FinancialCategory.TITHE && !e.needsConfirmation,
+            ),
         ),
+        /** sugeridos pelo sistema, fora do total de dízimos até confirmar */
+        dizimosAConfirmar: {
+          quantidade: aConfirmar._count._all,
+          valor: arredondar(Number(aConfirmar._sum.amount ?? 0)),
+        },
       },
       lancamentos: lancamentos.map(paraTela),
       /** chegou no teto: a tela avisa para encurtar o período */
@@ -193,6 +233,7 @@ export class LancamentosService {
   async criar(churchId: string, dto: CreateEntryDto, actorId?: string) {
     this.conferirCategoria(dto.category, dto.type);
     await this.conferirDizimista(churchId, dto.userId);
+    await this.conferirConta(churchId, dto.bankAccountId);
 
     const criado = await this.prisma.financialEntry.create({
       data: {
@@ -204,6 +245,8 @@ export class LancamentosService {
         description: dto.description.trim(),
         method: dto.method ?? null,
         userId: dto.userId ?? null,
+        bankAccountId: dto.bankAccountId ?? null,
+        ...this.horaDigitada(dto.time, actorId),
         source: FinancialEntrySource.MANUAL,
         createdById: actorId ?? null,
         updatedById: actorId ?? null,
@@ -215,8 +258,9 @@ export class LancamentosService {
 
   /**
    * No importado do banco, valor, data, tipo e forma são o que o banco diz e
-   * não mudam; categoria, descrição e dizimista sim — é para isso que o
-   * tesouraria abre o lançamento importado.
+   * não mudam; categoria, descrição e dizimista sim — é para isso que a
+   * tesouraria abre o lançamento importado. A hora só se digita quando o banco
+   * não mandou.
    */
   async atualizar(
     churchId: string,
@@ -226,7 +270,7 @@ export class LancamentosService {
   ) {
     const atual = await this.exigir(churchId, id);
 
-    if (atual.source === FinancialEntrySource.PLUGGY) {
+    if (veioDoBanco(atual.source)) {
       const mexeu = TRAVADOS_NO_IMPORTADO.filter((campo) => {
         if (dto[campo] === undefined) return false;
         if (campo === 'amount') return Number(atual.amount) !== dto.amount;
@@ -238,11 +282,29 @@ export class LancamentosService {
           'Lançamento importado do banco: valor, data, tipo e forma vêm do extrato e não mudam',
         );
       }
+      if (
+        dto.bankAccountId !== undefined &&
+        dto.bankAccountId !== atual.bankAccountId
+      ) {
+        throw new BadRequestException(
+          'Lançamento importado do banco: a conta é a do extrato e não muda',
+        );
+      }
+    }
+    if (
+      atual.timeSource === TimeSource.BANK &&
+      dto.time !== undefined &&
+      dto.time !== atual.time
+    ) {
+      throw new BadRequestException(
+        'A hora deste lançamento veio do banco e não muda',
+      );
     }
 
     const tipo = dto.type ?? atual.type;
     this.conferirCategoria(dto.category ?? atual.category, tipo);
     if (dto.userId) await this.conferirDizimista(churchId, dto.userId);
+    await this.conferirConta(churchId, dto.bankAccountId);
 
     const salvo = await this.prisma.financialEntry.update({
       where: { id },
@@ -253,9 +315,19 @@ export class LancamentosService {
               ...(dto.amount !== undefined ? { amount: dto.amount } : {}),
               ...(dto.date ? { date: paraDia(dto.date) } : {}),
               ...(dto.method !== undefined ? { method: dto.method } : {}),
+              ...(dto.bankAccountId !== undefined
+                ? { bankAccountId: dto.bankAccountId }
+                : {}),
             }
           : {}),
-        ...(dto.category ? { category: dto.category } : {}),
+        // trocar a categoria é dizer o que o lançamento é; gravar de novo a
+        // mesma não confirma o dízimo sugerido — para isso há o botão
+        ...(dto.category && dto.category !== atual.category
+          ? { category: dto.category, ...this.decididoPor(actorId) }
+          : {}),
+        ...(dto.time !== undefined && dto.time !== atual.time
+          ? this.horaDigitada(dto.time, actorId)
+          : {}),
         ...(dto.description !== undefined
           ? { description: dto.description.trim() }
           : {}),
@@ -273,12 +345,29 @@ export class LancamentosService {
    */
   async remover(churchId: string, id: string) {
     const atual = await this.exigir(churchId, id);
-    if (atual.source === FinancialEntrySource.PLUGGY) {
+    if (veioDoBanco(atual.source)) {
       throw new BadRequestException(
         'Lançamento importado do banco não pode ser apagado: ajuste a categoria ou a descrição',
       );
     }
     await this.prisma.financialEntry.delete({ where: { id } });
+  }
+
+  /**
+   * A tesouraria diz que as sugestões são dízimo mesmo. Só mexe no que ainda
+   * espera confirmação: dois tesoureiros no mesmo botão não se atrapalham.
+   */
+  async confirmarDizimos(churchId: string, ids: string[], actorId?: string) {
+    const { count } = await this.prisma.financialEntry.updateMany({
+      where: {
+        churchId,
+        ...DA_ADMINISTRATIVA,
+        ...DIZIMO_A_CONFIRMAR,
+        id: { in: ids },
+      },
+      data: { ...this.decididoPor(actorId), updatedById: actorId ?? null },
+    });
+    return { confirmados: count };
   }
 
   /**
@@ -322,20 +411,7 @@ export class LancamentosService {
       );
     }
 
-    // os dizimistas são os membros: o CPF do Pix casa com qualquer um deles
-    const membros = await this.prisma.user.findMany({
-      where: { memberChurchId: churchId },
-      select: { id: true, cpf: true, titheAmount: true },
-    });
-    const porCpf = new Map(
-      membros.map((m) => [
-        m.cpf.replace(/\D/g, ''),
-        {
-          userId: m.id,
-          valor: m.titheAmount === null ? null : Number(m.titheAmount),
-        },
-      ]),
-    );
+    const porCpf = await membrosPorCpf(this.prisma, churchId);
 
     const { count } = await this.prisma.financialEntry.createMany({
       data: transacoes.map((t) => {
@@ -358,6 +434,7 @@ export class LancamentosService {
                     ? FinancialCategory.OTHER_INCOME
                     : FinancialCategory.OTHER_EXPENSE,
                 userId: null,
+                needsConfirmation: false,
               }),
           account,
           bankItemId: t.itemId,
@@ -404,6 +481,36 @@ export class LancamentosService {
     }
   }
 
+  /** A conta do lançamento precisa ser desta igreja e estar em uso */
+  private async conferirConta(churchId: string, contaId?: string | null) {
+    if (!contaId) return;
+    const conta = await this.prisma.bankAccount.findFirst({
+      where: { id: contaId, churchId },
+      select: { id: true },
+    });
+    if (!conta) throw new BadRequestException('Conta não encontrada');
+  }
+
+  /** A hora que a pessoa digitou, com quem e quando; nula apaga */
+  private horaDigitada(hora: string | null | undefined, actorId?: string) {
+    return hora
+      ? {
+          time: hora,
+          timeSource: TimeSource.MANUAL,
+          timeSetAt: new Date(),
+          timeSetById: actorId ?? null,
+        }
+      : { time: null, timeSource: null, timeSetAt: null, timeSetById: null };
+  }
+
+  private decididoPor(actorId?: string) {
+    return {
+      needsConfirmation: false,
+      classifiedAt: new Date(),
+      classifiedById: actorId ?? null,
+    };
+  }
+
   private async exigir(churchId: string, id: string) {
     const lancamento = await this.prisma.financialEntry.findFirst({
       where: { id, churchId },
@@ -413,11 +520,32 @@ export class LancamentosService {
   }
 }
 
+/** Os dizimistas são os membros: o CPF do Pix casa com qualquer um deles */
+export async function membrosPorCpf(
+  prisma: Pick<Prisma.TransactionClient, 'user'>,
+  churchId: string,
+) {
+  const membros = await prisma.user.findMany({
+    where: { memberChurchId: churchId },
+    select: { id: true, cpf: true, titheAmount: true },
+  });
+  return new Map(
+    membros.map((m) => [
+      m.cpf.replace(/\D/g, ''),
+      {
+        userId: m.id,
+        valor: m.titheAmount === null ? null : Number(m.titheAmount),
+      },
+    ]),
+  );
+}
+
 /** Valor como número e data como "2026-10-03", que é o que a tela usa */
 export function paraTela(
   l: FinancialEntry & {
     user: { id: string; fullName: string } | null;
     reconciledBy: { id: string } | null;
+    bankAccountRef?: { id: string; name: string } | null;
   },
 ) {
   return {
@@ -428,8 +556,17 @@ export function paraTela(
     date: doDia(l.date),
     description: l.description,
     method: l.method,
+    /** "17:57", ou nula quando o banco não mandou e ninguém digitou */
+    time: l.time,
+    /** a hora do banco não se edita */
+    horaDoBanco: l.timeSource === TimeSource.BANK,
     source: l.source,
-    bankAccount: l.bankAccount,
+    /** na tela, de onde o dinheiro entrou ou saiu */
+    bankAccount: l.bankAccountRef?.name ?? l.bankAccount,
+    bankAccountId: l.bankAccountId,
+    pixMessage: l.pixMessage,
+    /** dízimo sugerido pelo sistema, esperando alguém confirmar */
+    aConfirmar: l.needsConfirmation,
     payerName: l.payerName,
     user: l.user,
     /**

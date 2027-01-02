@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { FinancialEntrySource } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
-import { diaEmBrasilia } from './categorias';
+import { diaEmBrasilia, veioDoBanco } from './categorias';
 import { sugerirPares } from './conciliacao';
 import { arredondar, paraDia } from './dizimistas.service';
 import { DA_ADMINISTRATIVA, PARA_TELA, paraTela } from './lancamentos.service';
@@ -39,7 +39,7 @@ const ORDEM: Record<EstadoDaLinha, number> = {
 };
 
 /**
- * Conciliação do livro-caixa: o que veio do banco (Pluggy) contra o que foi
+ * Conciliação do livro-caixa: o que veio do banco (Pluggy ou arquivo) contra o que foi
  * lançado à mão. O par conciliado é o mesmo dinheiro registrado duas vezes —
  * o manual aponta para o do banco (`reconciledWithId`), conta uma vez nos
  * totais (vale o do banco) e o do banco herda a categoria e o dizimista que a
@@ -89,7 +89,7 @@ export class ConciliacaoService {
       [...doPeriodo, ...deFora].map((l) => [l.id, paraTela(l)]),
     );
     const todos = [...porId.values()];
-    const banco = todos.filter((l) => l.source === FinancialEntrySource.PLUGGY);
+    const banco = todos.filter((l) => veioDoBanco(l.source));
     const manuais = todos.filter(
       (l) => l.source === FinancialEntrySource.MANUAL,
     );
@@ -201,7 +201,7 @@ export class ConciliacaoService {
     if (!banco || !manual) {
       throw new NotFoundException('Lançamento não encontrado');
     }
-    if (banco.source !== FinancialEntrySource.PLUGGY) {
+    if (!veioDoBanco(banco.source)) {
       throw new BadRequestException(
         'O lado do banco precisa ser um lançamento importado do extrato',
       );
@@ -247,6 +247,10 @@ export class ConciliacaoService {
       data: {
         category: manual.category,
         userId: manual.userId ?? banco.userId,
+        // a pessoa já disse o que é no manual: não há o que confirmar
+        needsConfirmation: false,
+        classifiedAt: new Date(),
+        classifiedById: actorId ?? null,
         updatedById: actorId ?? null,
       },
     });

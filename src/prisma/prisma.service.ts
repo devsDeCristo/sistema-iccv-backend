@@ -41,6 +41,11 @@ const REDACTED_FIELDS: Record<string, string[]> = {
   /** Mesmo motivo: o envelope com o clientSecret da Pluggy da igreja */
   PluggyIntegration: ['credentials'],
   /**
+   * De quem pagou e o que escreveu no Pix: serve para achar o membro e
+   * classificar, e não para ficar copiado na trilha de auditoria.
+   */
+  FinancialEntry: ['counterpartyDocument', 'pixMessage'],
+  /**
    * Não é segredo, é volume: a foto do produto é base64 de centenas de KB, e
    * cada salvar do evento copiaria ela duas vezes para `logs`. O marcador
    * registra que a foto mudou sem guardar a foto.

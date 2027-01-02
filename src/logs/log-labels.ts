@@ -36,6 +36,8 @@ export const MODEL_LABELS: Record<string, string> = {
   // Legado: a lista de dizimistas virou os membros; linhas antigas no log
   Tither: 'Dizimista',
   FinancialEntry: 'Lançamento da tesouraria',
+  BankAccount: 'Conta da tesouraria',
+  BankStatementImport: 'Importação de extrato',
   Family: 'Família',
   Plan: 'Plano',
   Opportunity: 'Oportunidade',
@@ -77,6 +79,7 @@ const MAIN_MODELS = new Set([
   'Waitlist',
   'Church',
   'FinancialEntry',
+  'BankAccount',
   'Family',
   'Plan',
   'Opportunity',
