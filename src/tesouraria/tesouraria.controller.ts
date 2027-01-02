@@ -11,8 +11,11 @@ import {
   Put,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import { Response } from 'express';
+import { naFilaDaRequisicao } from 'src/pdf/fila';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/decorators/auth.guard';
 import { RolesGuard } from 'src/decorators/roles.guard';
@@ -24,12 +27,22 @@ import { LancamentosService } from './lancamentos.service';
 import { ConciliacaoService } from './conciliacao.service';
 import { PlanilhaService } from './planilha.service';
 import { ContasService } from './contas.service';
+import { CategoriasService } from './categorias.service';
+import { CaixaService } from './caixa.service';
+import { RelatorioService } from './relatorio/relatorio.service';
 import { ExtratoService } from './extrato/extrato.service';
 import {
+  AtualizarCategoriaDto,
   AtualizarContaDto,
+  CaixaQuery,
+  CategorizarDto,
   ConfirmarDizimosDto,
   CreateEntryDto,
+  ContagemDto,
+  CriarCategoriaDto,
   CriarContaDto,
+  ImportarCategoriasDto,
+  RelatorioQuery,
   ExtratosDto,
   ImportarExtratosDto,
   ListEntriesQuery,
@@ -68,6 +81,9 @@ export class TesourariaController {
     private readonly planilha: PlanilhaService,
     private readonly contas: ContasService,
     private readonly extrato: ExtratoService,
+    private readonly categorias: CategoriasService,
+    private readonly caixa: CaixaService,
+    private readonly relatorio: RelatorioService,
   ) {}
 
   // ---- dizimistas ----------------------------------------------------------
@@ -135,6 +151,131 @@ export class TesourariaController {
       dto.linhas,
       req.user?.userId,
     );
+  }
+
+  // ---- categorias -----------------------------------------------------------
+
+  @ApiOperation({
+    summary: 'As categorias da igreja, e quanto cada uma é usada',
+  })
+  @Get('categorias')
+  listarCategorias(@Param('churchId') churchId: string) {
+    return this.categorias.listar(churchId);
+  }
+
+  @ApiOperation({ summary: 'Cadastra uma categoria' })
+  @Post('categorias')
+  criarCategoria(
+    @Param('churchId') churchId: string,
+    @Body() dto: CriarCategoriaDto,
+    @Req() req: any,
+  ) {
+    return this.categorias.criar(churchId, dto, req.user?.userId);
+  }
+
+  @ApiOperation({
+    summary: 'CSV de categorias: o que entraria e o que mudaria',
+    description: 'Não grava nada.',
+  })
+  @Post('categorias/importar/previa')
+  @HttpCode(200)
+  previaDasCategorias(
+    @Param('churchId') churchId: string,
+    @Body() dto: ImportarCategoriasDto,
+  ) {
+    return this.categorias.importar(churchId, dto.conteudo, false);
+  }
+
+  @ApiOperation({
+    summary: 'Importa o CSV de categorias',
+    description: 'Cria as novas e atualiza as que já existem. Não apaga.',
+  })
+  @Post('categorias/importar')
+  @HttpCode(200)
+  importarCategorias(
+    @Param('churchId') churchId: string,
+    @Body() dto: ImportarCategoriasDto,
+    @Req() req: any,
+  ) {
+    return this.categorias.importar(
+      churchId,
+      dto.conteudo,
+      true,
+      req.user?.userId,
+    );
+  }
+
+  // o id não é sempre uuid: as que a migration criou têm um md5
+  @ApiOperation({ summary: 'Edita ou desliga uma categoria' })
+  @Patch('categorias/:id')
+  atualizarCategoria(
+    @Param('churchId') churchId: string,
+    @Param('id') id: string,
+    @Body() dto: AtualizarCategoriaDto,
+    @Req() req: any,
+  ) {
+    return this.categorias.atualizar(churchId, id, dto, req.user?.userId);
+  }
+
+  @ApiOperation({ summary: 'Apaga uma categoria que nenhum lançamento usa' })
+  @Delete('categorias/:id')
+  @HttpCode(204)
+  async removerCategoria(
+    @Param('churchId') churchId: string,
+    @Param('id') id: string,
+  ) {
+    await this.categorias.remover(churchId, id);
+  }
+
+  // ---- caixa ------------------------------------------------------------------
+
+  @ApiOperation({ summary: 'O livro do caixa (dinheiro em espécie)' })
+  @Get('caixa')
+  livroDoCaixa(@Param('churchId') churchId: string, @Query() q: CaixaQuery) {
+    return this.caixa.livro(churchId, q.de, q.ate, q.contaId);
+  }
+
+  @ApiOperation({
+    summary: 'Guarda uma contagem do dinheiro e diz se bate com o saldo',
+  })
+  @Post('caixa/contagens')
+  contarCaixa(
+    @Param('churchId') churchId: string,
+    @Body() dto: ContagemDto,
+    @Req() req: any,
+  ) {
+    return this.caixa.contar(churchId, dto, req.user?.userId);
+  }
+
+  // ---- relatório ----------------------------------------------------------------
+
+  @ApiOperation({
+    summary: 'Relatório financeiro: um mês, alguns ou o ano',
+    description: 'Os números que o PDF e a planilha usam.',
+  })
+  @Get('relatorio')
+  verRelatorio(
+    @Param('churchId') churchId: string,
+    @Query() q: RelatorioQuery,
+  ) {
+    return this.relatorio.montar(churchId, q);
+  }
+
+  @ApiOperation({ summary: 'O relatório em PDF, em páginas para apresentar' })
+  @Get('relatorio/pdf')
+  async relatorioEmPdf(
+    @Param('churchId') churchId: string,
+    @Query() q: RelatorioQuery,
+    @Req() req: any,
+    @Res() res: Response,
+  ) {
+    // um PDF de cada vez no servidor — ver `src/pdf/fila.ts`
+    const { buffer, fileName } = await naFilaDaRequisicao(req, res, () =>
+      this.relatorio.pdf(churchId, q),
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.send(buffer);
   }
 
   // ---- contas ---------------------------------------------------------------
@@ -324,6 +465,22 @@ export class TesourariaController {
     @Req() req: any,
   ) {
     return this.lancamentos.criar(churchId, dto, req.user?.userId);
+  }
+
+  @ApiOperation({ summary: 'Dá a mesma categoria a um ou vários lançamentos' })
+  @Post('lancamentos/categorizar')
+  @HttpCode(200)
+  categorizar(
+    @Param('churchId') churchId: string,
+    @Body() dto: CategorizarDto,
+    @Req() req: any,
+  ) {
+    return this.lancamentos.categorizar(
+      churchId,
+      dto.ids,
+      dto.categoryId,
+      req.user?.userId,
+    );
   }
 
   @ApiOperation({

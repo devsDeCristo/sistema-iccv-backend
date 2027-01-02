@@ -44,7 +44,7 @@ O módulo do plano é o de Eventos (`ModuloGuard`). A pessoa se escolhe pela bus
 | `PATCH dizimistas/:userId`                                      | `{ titheAmount }`: o valor do dízimo do membro (`null` tira)                              |
 | `POST dizimistas/planilha/previa`                               | **Só admin.** `{ nomes }`: quem é cada nome da planilha de dízimos. Não grava             |
 | `POST dizimistas/planilha`                                      | **Só admin.** `{ ano, linhas: [{ nome, userId?, valores[12] }] }`: importa a planilha     |
-| `GET lancamentos?de&ate&type&category&source&busca&conciliacao` | Lançamentos do período, com resumo; `conciliacao=conciliado\|pendente` filtra pelo status |
+| `GET lancamentos?de&ate&type&categoria&source&busca&conciliacao` | Lançamentos do período, com resumo; `conciliacao=conciliado\|pendente` filtra pelo status |
 | `POST lancamentos`                                              | Lançamento manual                                                                         |
 | `PATCH lancamentos/:id`                                         | Edita (no importado, só categoria, descrição e dizimista)                                 |
 | `DELETE lancamentos/:id`                                        | Apaga o manual; o importado não                                                           |
@@ -53,6 +53,12 @@ O módulo do plano é o de Eventos (`ModuloGuard`). A pessoa se escolhe pela bus
 | `POST lancamentos/extrato`                                      | O mesmo, mais `repetidosAceitos`: importa o extrato do Cora                               |
 | `GET lancamentos/extrato`                                       | As últimas 50 importações por arquivo                                                     |
 | `POST lancamentos/confirmar-dizimos`                            | `{ ids }`: confirma os dízimos sugeridos                                                  |
+| `POST lancamentos/categorizar`                                  | `{ ids, categoryId }`: a mesma categoria para vários                                      |
+| `GET categorias` / `POST categorias`                            | As categorias, com quantos lançamentos usam / cadastra                                    |
+| `PATCH categorias/:id` / `DELETE categorias/:id`                | Edita ou desliga / apaga a que ninguém usa                                                |
+| `POST categorias/importar/previa` / `POST categorias/importar`  | `{ conteudo }`: o CSV, sem e com gravação                                                 |
+| `GET caixa?de&ate&contaId` / `POST caixa/contagens`             | O livro do caixa / guarda uma contagem                                                    |
+| `GET relatorio?ano&de&ate&resumo` / `GET relatorio/pdf`         | Os números / o PDF                                                                        |
 | `GET contas` / `POST contas`                                    | As contas, com saldo e conferência / cadastra                                             |
 | `PATCH contas/:id` / `DELETE contas/:id`                        | Edita ou desliga / apaga a que não tem lançamento                                         |
 | `GET conciliacao?de&ate`                                        | As linhas do diff banco × manual do período, com resumo                                   |
@@ -77,7 +83,9 @@ As tesourarias de evento e de congregação têm rotas próprias (`TesourariasCo
 - **`amount` é `Decimal(12,2)`**, e não `Float` como os pagamentos de evento: o livro-caixa vive de somas (saldo do mês, total do ano), e soma de `Float` acumula erro de centavo. Sempre positivo; o sinal é o `type`. A API devolve número.
 - **`date` é `@db.Date`** (dia, sem hora). Entra e sai como `"AAAA-MM-DD"`, sem passar por fuso.
 - **`time`** é a hora em Brasília, `"HH:MM"`, e **nula quando não se sabe** — zero hora é um horário de verdade. `timeSource` diz de onde veio: a do banco (`BANK`) não muda; a que falta a tesouraria digita (`MANUAL`, com quem e quando). Vale também para o importado, em que a data é travada.
-- **Categorias** por tipo (`CATEGORIAS_POR_TIPO`): entradas — dízimo, oferta, doação, evento, outra entrada; saídas — água/luz/internet, aluguel, manutenção, salários e ajudas de custo, materiais, missões e ação social, evento, tarifas bancárias, outra saída. Categoria de um tipo num lançamento do outro é recusada (400).
+- **Categoria:** a da igreja (`categoryId`), ver "Categorias". Dízimo e oferta ficam no enum (`category`), com `categoryId` nulo. Categoria de um tipo num lançamento do outro é recusada (400).
+- **Descrição:** no do banco, `description` é o texto do extrato e não muda; a que a pessoa escreve vai em `customDescription`. Na tela aparece a escrita, senão a da categoria, senão a do extrato. No manual em branco, grava a da categoria.
+- **Situação** (`situacao`): `DO_BANCO`, `CONCILIADO`, `ESPECIE`, `FORA_DO_BANCO` ou `PENDENTE`. O banco é quem manda: pendente é só o manual que deveria aparecer no extrato e ainda não achou o par.
 - **Lista** (`listar`): período padrão do dia 1 do mês até hoje (em Brasília); filtros de tipo, categoria, origem e busca (descrição, pagador ou nome do dizimista). Teto de 5.000 linhas (`cortado: true` avisa a tela). O **resumo** (entradas, saídas, saldo, dízimos) é do **período inteiro**, ignorando os outros filtros de propósito: os cards dizem quanto entrou e saiu, não quanto há na tabela filtrada.
 - **Importado do banco** (`veioDoBanco`: Pluggy ou arquivo): valor, data, tipo e forma são o que o extrato diz e não mudam (400 se tentar); categoria, descrição e dizimista sim. **Não se apaga**: o `externalId` dele é o que impede a mesma transação de voltar na próxima importação.
 
@@ -113,6 +121,37 @@ Tudo o que o sistema classifica sozinho como dízimo, da Pluggy ou de arquivo, n
 - Decidido por uma pessoa (`classifiedAt`/`classifiedById`), nenhuma importação muda mais a categoria.
 - O que já estava no banco antes desta regra continua contando: a coluna nasce `false`.
 
+## Categorias (`TreasuryCategory`)
+
+Cada igreja tem as suas. **De fábrica só há Dízimo e Oferta** (`system`), criadas na primeira leitura: o sistema precisa delas para achar o dizimista e somar o ano. Mudam de nome, descrição e cor, e não se apagam nem se desligam.
+
+- **`description`** é a que aparece na coluna "Descrição" dos lançamentos da categoria.
+- **`inTotals` desligado** é transferência entre contas; **`administrative` desligado** é dinheiro que não é da administração. Os dois mexem no saldo da conta e ficam **fora** de entradas, saídas e resultado, à parte no resumo (`foraDoResultado`) e no relatório.
+- **`group`** junta no relatório e na busca; **`reportLine`** faz várias categorias somarem na mesma linha.
+- **`inRemittanceBase`** marca a base do repasse percentual. O cálculo do repasse ainda não existe.
+- O tipo não muda; a usada não se apaga (409), desliga-se. Nome repetido é recusado sem olhar acento nem caixa.
+- **CSV** (`categorias-csv.ts`, com teste): só `nome` e `tipo` são obrigatórios; aceita `descricao`, `grupo`, `conta_do_balanco`, `cor`, `ativa`, `entra_no_balanco`, `administrativa`, `entra_na_base_do_caeb`, com vírgula ou ponto e vírgula. Cria as novas, atualiza as que existem só no que o arquivo traz, e não apaga. "Dízimos" e "Ofertas" são as de fábrica.
+- **Dar categoria a vários:** `POST lancamentos/categorizar` (`{ ids, categoryId }`). Escolher é decidir: o dízimo sugerido deixa de esperar.
+
+Cuidado ao filtrar "todas menos estas": use `menosAsCategorias`. Um `NOT (categoryId = x)` no SQL some com o que tem `categoryId` nulo, que é o dízimo e a oferta.
+
+## Caixa (dinheiro em espécie)
+
+O caixa é uma conta `CASH` (`CaixaService`). Forma "dinheiro" e conta do tipo caixa andam juntas: uma preenche a outra, e dinheiro numa conta de banco é recusado (400). O lançado em dinheiro não fica pendente (`notInBankAt` já vem preenchido).
+
+- `GET caixa`: saldo anterior, entradas, saídas e o saldo depois de cada lançamento. `checkedBy` é quem conferiu.
+- Abrir o primeiro caixa traz o que já estava lançado em dinheiro depois do saldo inicial.
+- **Contagem** (`CashCount`): quantas cédulas e moedas, o total e a diferença para o saldo do dia. Não corrige o saldo: a diferença se acerta com um lançamento.
+
+## Relatório financeiro
+
+`GET relatorio?ano&de&ate&resumo` devolve os números; `GET relatorio/pdf`, as páginas 16:9 (`src/pdf`, na fila). A planilha é montada na tela com os mesmos números. As contas ficam em `relatorio/relatorio.ts`, puras e em centavos, com teste: a soma das linhas é o total.
+
+- Um mês, um trimestre, o ano ou meses seguidos. `resumo=true` inclui o ano até o último mês.
+- Compara com o período anterior do mesmo tamanho.
+- O sem categoria e o dízimo não confirmado ficam na linha **"A classificar"**, dentro dos totais.
+- O PDF não tem nome de pessoa.
+
 ## Contas (`BankAccount`) e saldo
 
 Onde o dinheiro está: conta de banco (`CHECKING`), espécie (`CASH`) ou capital da cooperativa (`SHARES`). **De quem** ele é continua sendo a tesouraria do lançamento (`account`).
@@ -142,7 +181,7 @@ O Cora não está na Pluggy: entra pelo **OFX** e pelo **CSV** que o app dele ex
 - **Classificação** (`classificarEntrada`): o CPF acha o membro; a mensagem do Pix ("dízimo", "oferta") vale mais que o valor. Só na conta da Administrativa.
 - **O arquivo não é guardado** (tem nome e CPF): fica o registro em `BankStatementImport`. `counterpartyDocument` e `pixMessage` não vão para o log (`REDACTED_FIELDS`), e o documento não vai para a tela.
 
-**Ainda não trata:** transferência entre contas da própria igreja entra como entrada de um lado e saída do outro. Ver a etapa de transferências em `docs/tesouraria-2027.md`.
+Transferência entre contas da própria igreja entra dos dois lados, como entrada e como saída: dê a ela uma categoria que não conta no resultado (`inTotals` desligado).
 
 ## Planilha de dízimos
 
@@ -199,6 +238,8 @@ Para trazer o histórico de quem já dizimava antes do sistema: uma planilha com
 `FinancialEntry` passa pelo log de auditoria como as outras tabelas, com o rótulo "Lançamento da tesouraria" (`MODEL_LABELS`), e é tabela principal (`MAIN_MODELS`); o valor do dízimo aparece nas alterações de "Cadastro". O rótulo "Dizimista" (`Tither`) ficou só para as linhas antigas do log. A importação grava um `createMany` só.
 
 ## Migration
+
+`20270102120000_categorias_e_caixa`: cria `treasury_categories` e `cash_counts` e adiciona `categoryId`, `customDescription` e `checkedBy` em `financial_entries`. **Mexe em dados que já existem**, sem apagar: as categorias fixas que alguma igreja já usou viram categorias dela, ligadas aos lançamentos; e o manual em dinheiro sem par deixa de ficar pendente (`notInBankAt`). **Não foi aplicada em banco nenhum.**
 
 `20270102100000_contas_e_extrato_por_arquivo`: cria `bank_accounts` e `bank_statement_imports`, e só **adiciona** colunas em `financial_entries` (nulas, ou `false` em `needsConfirmation`). Nada existente muda de valor. Testada aplicando todas as migrations num Postgres vazio e importando contra ele. **Não foi aplicada em banco nenhum.**
 

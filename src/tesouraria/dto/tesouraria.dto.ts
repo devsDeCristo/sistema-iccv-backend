@@ -10,6 +10,7 @@ import {
   IsInt,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -22,7 +23,6 @@ import {
 } from 'class-validator';
 import {
   BankAccountKind,
-  FinancialCategory,
   FinancialEntrySource,
   FinancialEntryType,
   FinancialMethod,
@@ -32,6 +32,8 @@ import {
 /** Dia sem hora, como o campo de data manda: "2026-10-03" */
 const DIA = /^\d{4}-\d{2}-\d{2}$/;
 const MENSAGEM_DIA = 'Data no formato AAAA-MM-DD';
+/** uuid, ou o md5 das que a migration criou a partir das antigas */
+const ID_DE_CATEGORIA = /^[0-9a-f-]{32,36}$/;
 const HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /** O valor do dízimo do membro. Ver `User.titheAmount` */
@@ -63,9 +65,11 @@ export class CreateEntryDto {
   @IsEnum(FinancialEntryType)
   type: FinancialEntryType;
 
-  @ApiProperty({ enum: FinancialCategory })
-  @IsEnum(FinancialCategory)
-  category: FinancialCategory;
+  /** A categoria da igreja; nula é "sem categoria" */
+  @ApiPropertyOptional({ nullable: true })
+  @ValidateIf((o) => o.categoryId !== undefined && o.categoryId !== null)
+  @Matches(ID_DE_CATEGORIA, { message: 'Categoria inválida' })
+  categoryId?: string | null;
 
   @ApiProperty({ description: 'Em reais, sempre positivo', example: 150.5 })
   @IsNumber(
@@ -80,11 +84,12 @@ export class CreateEntryDto {
   @Matches(DIA, { message: MENSAGEM_DIA })
   date: string;
 
-  @ApiProperty()
+  /** Em branco, vale a descrição da categoria */
+  @ApiPropertyOptional({ nullable: true })
+  @ValidateIf((o) => o.description !== undefined && o.description !== null)
   @IsString()
-  @IsNotEmpty({ message: 'Descreva o lançamento' })
   @MaxLength(200)
-  description: string;
+  description?: string | null;
 
   @ApiPropertyOptional({ enum: FinancialMethod, nullable: true })
   @ValidateIf((o) => o.method !== undefined && o.method !== null)
@@ -111,6 +116,13 @@ export class CreateEntryDto {
   @ValidateIf((o) => o.bankAccountId !== undefined && o.bankAccountId !== null)
   @IsUUID()
   bankAccountId?: string | null;
+
+  /** Quem conferiu o dinheiro em espécie */
+  @ApiPropertyOptional({ nullable: true, example: 'Ana e João' })
+  @ValidateIf((o) => o.checkedBy !== undefined && o.checkedBy !== null)
+  @IsString()
+  @MaxLength(200)
+  checkedBy?: string | null;
 }
 
 export class UpdateEntryDto extends PartialType(CreateEntryDto) {}
@@ -131,10 +143,10 @@ export class ListEntriesQuery {
   @IsEnum(FinancialEntryType)
   type?: FinancialEntryType;
 
-  @ApiPropertyOptional({ enum: FinancialCategory })
+  @ApiPropertyOptional({ description: 'O id da categoria, ou "sem"' })
   @IsOptional()
-  @IsEnum(FinancialCategory)
-  category?: FinancialCategory;
+  @Matches(/^(sem|[0-9a-f-]{32,36})$/, { message: 'Categoria inválida' })
+  categoria?: string;
 
   @ApiPropertyOptional({ enum: FinancialEntrySource })
   @IsOptional()
@@ -166,6 +178,22 @@ export class ListEntriesQuery {
   pendencia?: 'hora' | 'dizimo';
 }
 
+/** Dá a mesma categoria a vários lançamentos */
+export class CategorizarDto {
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(1000)
+  @IsUUID(undefined, { each: true })
+  ids: string[];
+
+  /** Nula tira a categoria */
+  @ApiProperty({ nullable: true })
+  @ValidateIf((o) => o.categoryId !== null)
+  @Matches(ID_DE_CATEGORIA, { message: 'Categoria inválida' })
+  categoryId: string | null;
+}
+
 /** Os lançamentos cuja sugestão de dízimo a pessoa confirmou */
 export class ConfirmarDizimosDto {
   @ApiProperty({ type: [String] })
@@ -174,6 +202,157 @@ export class ConfirmarDizimosDto {
   @ArrayMaxSize(1000)
   @IsUUID(undefined, { each: true })
   ids: string[];
+}
+
+// ---- categorias ---------------------------------------------------------------
+
+const textoOpcional = (campo: string) => (o: Record<string, unknown>) =>
+  o[campo] !== undefined && o[campo] !== null;
+
+export class CriarCategoriaDto {
+  @ApiProperty({ enum: FinancialEntryType })
+  @IsEnum(FinancialEntryType)
+  type: FinancialEntryType;
+
+  @ApiProperty({ example: 'Energia elétrica' })
+  @IsString()
+  @Matches(/\S/, { message: 'Dê um nome à categoria' })
+  @MaxLength(120)
+  name: string;
+
+  /** Aparece na coluna "Descrição" dos lançamentos desta categoria */
+  @ApiPropertyOptional({ nullable: true })
+  @ValidateIf(textoOpcional('description'))
+  @IsString()
+  @MaxLength(200)
+  description?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, example: 'Despesas gerais' })
+  @ValidateIf(textoOpcional('group'))
+  @IsString()
+  @MaxLength(80)
+  group?: string | null;
+
+  /** A linha do relatório em que soma; vazia, é o próprio nome */
+  @ApiPropertyOptional({ nullable: true })
+  @ValidateIf(textoOpcional('reportLine'))
+  @IsString()
+  @MaxLength(120)
+  reportLine?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, example: '#9FC5E8' })
+  @ValidateIf(textoOpcional('color'))
+  @Matches(/^#[0-9a-fA-F]{6}$/, { message: 'Cor como #9FC5E8' })
+  color?: string | null;
+
+  @ApiPropertyOptional({ description: 'Conta como receita ou despesa' })
+  @IsOptional()
+  @IsBoolean()
+  inTotals?: boolean;
+
+  @ApiPropertyOptional({ description: 'É dinheiro da administração' })
+  @IsOptional()
+  @IsBoolean()
+  administrative?: boolean;
+
+  @ApiPropertyOptional({ description: 'Entra na base do repasse' })
+  @IsOptional()
+  @IsBoolean()
+  inRemittanceBase?: boolean;
+}
+
+export class AtualizarCategoriaDto extends PartialType(CriarCategoriaDto) {
+  @ApiPropertyOptional({ description: 'Desligada some das escolhas' })
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+}
+
+export class ImportarCategoriasDto {
+  /** O texto do CSV: colunas "nome" e "tipo", e as opcionais */
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty({ message: 'O arquivo está vazio' })
+  @MaxLength(1_000_000, { message: 'O arquivo é grande demais' })
+  conteudo: string;
+}
+
+// ---- caixa ----------------------------------------------------------------------
+
+export class CaixaQuery {
+  @ApiPropertyOptional({ example: '2026-10-01' })
+  @IsOptional()
+  @Matches(DIA, { message: MENSAGEM_DIA })
+  de?: string;
+
+  @ApiPropertyOptional({ example: '2026-10-31' })
+  @IsOptional()
+  @Matches(DIA, { message: MENSAGEM_DIA })
+  ate?: string;
+
+  @ApiPropertyOptional({ description: 'Padrão: o primeiro caixa em uso' })
+  @IsOptional()
+  @IsUUID()
+  contaId?: string;
+}
+
+export class ContagemDto {
+  @ApiProperty()
+  @IsUUID()
+  contaId: string;
+
+  @ApiProperty({ example: '2026-10-31' })
+  @Matches(DIA, { message: MENSAGEM_DIA })
+  date: string;
+
+  @ApiProperty({
+    description: 'Quantidade por valor em centavos',
+    example: { '5000': 3, '25': 10 },
+  })
+  @IsObject()
+  pecas: Record<string, number>;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  checkedBy?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+// ---- relatório ------------------------------------------------------------------
+
+export class RelatorioQuery {
+  @ApiProperty({ example: 2026 })
+  @Type(() => Number)
+  @IsInt()
+  @Min(2000)
+  @Max(2100)
+  ano: number;
+
+  @ApiProperty({ description: 'Primeiro mês, 1 a 12' })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  de: number;
+
+  @ApiProperty({ description: 'Último mês, 1 a 12' })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  ate: number;
+
+  @ApiPropertyOptional({ description: 'Com o resumo do ano até o último mês' })
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  resumo?: 'true' | 'false';
 }
 
 // ---- contas -----------------------------------------------------------------

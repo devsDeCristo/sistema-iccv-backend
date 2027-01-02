@@ -11,6 +11,8 @@ import {
   FinancialEntry,
   FinancialEntrySource,
   FinancialEntryType,
+  FinancialMethod,
+  BankAccountKind,
   TimeSource,
   TreasuryAccount,
   Prisma,
@@ -19,11 +21,18 @@ import { PrismaService } from 'src/prisma/prisma.service';
 import { PluggyService, contaDoBanco } from 'src/pluggy/pluggy.service';
 import {
   DO_BANCO,
-  categoriaCabeNoTipo,
   diaEmBrasilia,
   lancamentoDaTransacao,
   veioDoBanco,
 } from './categorias';
+import {
+  CategoriasService,
+  SEM_CATEGORIA,
+  contaNoResultado,
+  daCategoria,
+  gravarCategoria,
+  menosAsCategorias,
+} from './categorias.service';
 import { arredondar, doDia, paraDia } from './dizimistas.service';
 import {
   CreateEntryDto,
@@ -35,7 +44,7 @@ import {
 export const PARA_TELA = {
   user: { select: { id: true, fullName: true } },
   reconciledBy: { select: { id: true } },
-  bankAccountRef: { select: { id: true, name: true } },
+  bankAccountRef: { select: { id: true, name: true, kind: true } },
 } satisfies Prisma.FinancialEntryInclude;
 
 /**
@@ -64,7 +73,12 @@ export const DIZIMO_A_CONFIRMAR: Prisma.FinancialEntryWhereInput = {
 const CONCILIADO: Prisma.FinancialEntryWhereInput = {
   OR: [{ reconciledWithId: { not: null } }, { reconciledBy: { isNot: null } }],
 };
+/**
+ * O banco é quem manda: o que veio dele não espera nada. Pendente é só o manual
+ * que deveria aparecer no extrato e ainda não achou o par.
+ */
 const PENDENTE: Prisma.FinancialEntryWhereInput = {
+  source: FinancialEntrySource.MANUAL,
   reconciledWithId: null,
   reconciledBy: { is: null },
   // o que "não consta no banco" já foi resolvido: não pede mais conciliação
@@ -101,6 +115,7 @@ export class LancamentosService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly pluggy: PluggyService,
+    private readonly categorias: CategoriasService,
   ) {}
 
   /**
@@ -123,70 +138,124 @@ export class LancamentosService {
     };
     const busca = q.busca?.trim();
 
-    const [lancamentos, porTipo, dizimos, aConfirmar, distribuidos] =
-      await Promise.all([
-        this.prisma.financialEntry.findMany({
-          where: {
-            ...doPeriodo,
-            ...(q.type ? { type: q.type } : {}),
-            ...(q.category ? { category: q.category } : {}),
-            ...(q.source ? { source: q.source } : {}),
-            ...(q.conciliacao === 'conciliado' ? CONCILIADO : {}),
-            ...(q.conciliacao === 'pendente' ? PENDENTE : {}),
-            ...(q.contaId ? { bankAccountId: q.contaId } : {}),
+    const categorias = await this.categorias.todas(churchId);
+    const daBusca =
+      q.categoria && q.categoria !== 'sem'
+        ? categorias.find((c) => c.id === q.categoria)
+        : undefined;
+    // transferência e dinheiro que não é da administração: mexem na conta, e
+    // não são receita nem despesa
+    const fora = categorias.filter((c) => !contaNoResultado(c));
+    const foraDoResultado: Prisma.FinancialEntryWhereInput = {
+      OR: fora.map(daCategoria),
+    };
+    const noResultado = menosAsCategorias(fora);
+
+    const [
+      lancamentos,
+      porTipo,
+      dizimos,
+      aConfirmar,
+      distribuidos,
+      foraDosTotais,
+      semCategoria,
+    ] = await Promise.all([
+      this.prisma.financialEntry.findMany({
+        where: {
+          ...doPeriodo,
+          ...(q.type ? { type: q.type } : {}),
+          ...(q.source ? { source: q.source } : {}),
+          ...(q.conciliacao === 'conciliado' ? CONCILIADO : {}),
+          ...(q.conciliacao === 'pendente' ? PENDENTE : {}),
+          ...(q.contaId ? { bankAccountId: q.contaId } : {}),
+          AND: [
+            ...(q.pendencia === 'dizimo' ? [DIZIMO_A_CONFIRMAR] : []),
             ...(q.pendencia === 'hora'
-              ? { time: null, AND: { source: { in: DO_BANCO } } }
-              : {}),
-            ...(q.pendencia === 'dizimo' ? { AND: DIZIMO_A_CONFIRMAR } : {}),
-            ...(busca
-              ? {
-                  OR: [
-                    { description: { contains: busca, mode: 'insensitive' } },
-                    { payerName: { contains: busca, mode: 'insensitive' } },
-                    {
-                      user: {
-                        fullName: { contains: busca, mode: 'insensitive' },
-                      },
+              ? [{ time: null, source: { in: DO_BANCO } }]
+              : []),
+            ...(q.categoria === 'sem' ? [SEM_CATEGORIA] : []),
+            ...(daBusca ? [daCategoria(daBusca)] : []),
+            // categoria de outra igreja, ou apagada: nenhum lançamento é dela
+            ...(q.categoria && q.categoria !== 'sem' && !daBusca
+              ? [{ id: { in: [] } }]
+              : []),
+          ],
+          ...(busca
+            ? {
+                OR: [
+                  { description: { contains: busca, mode: 'insensitive' } },
+                  { payerName: { contains: busca, mode: 'insensitive' } },
+                  {
+                    customDescription: { contains: busca, mode: 'insensitive' },
+                  },
+                  {
+                    treasuryCategory: {
+                      OR: [
+                        { name: { contains: busca, mode: 'insensitive' } },
+                        {
+                          description: { contains: busca, mode: 'insensitive' },
+                        },
+                      ],
                     },
-                  ],
-                }
-              : {}),
+                  },
+                  {
+                    user: {
+                      fullName: { contains: busca, mode: 'insensitive' },
+                    },
+                  },
+                ],
+              }
+            : {}),
+        },
+        include: PARA_TELA,
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+        take: LIMITE,
+      }),
+      this.prisma.financialEntry.groupBy({
+        by: ['type'],
+        where: { ...doPeriodo, ...CONTA_NOS_TOTAIS, ...noResultado },
+        _sum: { amount: true },
+      }),
+      this.prisma.financialEntry.aggregate({
+        where: {
+          ...doPeriodo,
+          ...CONTA_NOS_TOTAIS,
+          category: FinancialCategory.TITHE,
+          needsConfirmation: false,
+        },
+        _sum: { amount: true },
+      }),
+      this.prisma.financialEntry.aggregate({
+        where: { ...doPeriodo, ...CONTA_NOS_TOTAIS, ...DIZIMO_A_CONFIRMAR },
+        _sum: { amount: true },
+        _count: { _all: true },
+      }),
+      // sem a divisão dos bancos, o evento e a congregação distribuem do
+      // extrato daqui: o que foi para eles sai dos totais da Administrativa
+      this.prisma.treasuryAllocation.findMany({
+        where: {
+          entry: { ...doPeriodo, ...CONTA_NOS_TOTAIS, ...noResultado },
+        },
+        select: {
+          amount: true,
+          entry: {
+            select: { type: true, category: true, needsConfirmation: true },
           },
-          include: PARA_TELA,
-          orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
-          take: LIMITE,
-        }),
-        this.prisma.financialEntry.groupBy({
-          by: ['type'],
-          where: { ...doPeriodo, ...CONTA_NOS_TOTAIS },
-          _sum: { amount: true },
-        }),
-        this.prisma.financialEntry.aggregate({
-          where: {
-            ...doPeriodo,
-            ...CONTA_NOS_TOTAIS,
-            category: FinancialCategory.TITHE,
-            needsConfirmation: false,
-          },
-          _sum: { amount: true },
-        }),
-        this.prisma.financialEntry.aggregate({
-          where: { ...doPeriodo, ...CONTA_NOS_TOTAIS, ...DIZIMO_A_CONFIRMAR },
-          _sum: { amount: true },
-          _count: { _all: true },
-        }),
-        // sem a divisão dos bancos, o evento e a congregação distribuem do
-        // extrato daqui: o que foi para eles sai dos totais da Administrativa
-        this.prisma.treasuryAllocation.findMany({
-          where: { entry: { ...doPeriodo, ...CONTA_NOS_TOTAIS } },
-          select: {
-            amount: true,
-            entry: {
-              select: { type: true, category: true, needsConfirmation: true },
-            },
-          },
-        }),
-      ]);
+        },
+      }),
+      fora.length
+        ? this.prisma.financialEntry.groupBy({
+            by: ['type'],
+            where: { ...doPeriodo, ...CONTA_NOS_TOTAIS, ...foraDoResultado },
+            _sum: { amount: true },
+          })
+        : [],
+      this.prisma.financialEntry.groupBy({
+        by: ['type'],
+        where: { ...doPeriodo, ...CONTA_NOS_TOTAIS, ...SEM_CATEGORIA },
+        _count: { _all: true },
+      }),
+    ]);
 
     const distribuido = (
       filtro: (e: {
@@ -218,6 +287,17 @@ export class LancamentosService {
                 e.category === FinancialCategory.TITHE && !e.needsConfirmation,
             ),
         ),
+        /** transferências e dinheiro não administrativo: fora dos de cima */
+        foraDoResultado: {
+          entradas: Number(
+            foraDosTotais.find((g) => g.type === 'INCOME')?._sum.amount ?? 0,
+          ),
+          saidas: Number(
+            foraDosTotais.find((g) => g.type === 'EXPENSE')?._sum.amount ?? 0,
+          ),
+        },
+        /** quantos ainda ninguém classificou */
+        semCategoria: semCategoria.reduce((t, g) => t + g._count._all, 0),
         /** sugeridos pelo sistema, fora do total de dízimos até confirmar */
         dizimosAConfirmar: {
           quantidade: aConfirmar._count._all,
@@ -231,21 +311,34 @@ export class LancamentosService {
   }
 
   async criar(churchId: string, dto: CreateEntryDto, actorId?: string) {
-    this.conferirCategoria(dto.category, dto.type);
+    const categoria = await this.categorias.paraLancamento(
+      churchId,
+      dto.categoryId,
+      dto.type,
+    );
+    const descricao =
+      dto.description?.trim() || categoria?.description || categoria?.name;
+    if (!descricao) {
+      throw new BadRequestException('Escolha a categoria ou descreva');
+    }
     await this.conferirDizimista(churchId, dto.userId);
-    await this.conferirConta(churchId, dto.bankAccountId);
+    const onde = await this.formaEConta(churchId, {
+      method: dto.method ?? null,
+      bankAccountId: dto.bankAccountId ?? null,
+    });
 
     const criado = await this.prisma.financialEntry.create({
       data: {
         churchId,
         type: dto.type,
-        category: dto.category,
+        ...gravarCategoria(categoria, dto.type),
         amount: dto.amount,
         date: paraDia(dto.date),
-        description: dto.description.trim(),
-        method: dto.method ?? null,
+        description: descricao,
+        ...onde,
+        ...this.noCaixa(onde.method, actorId),
+        checkedBy: dto.checkedBy?.trim() || null,
         userId: dto.userId ?? null,
-        bankAccountId: dto.bankAccountId ?? null,
         ...this.horaDigitada(dto.time, actorId),
         source: FinancialEntrySource.MANUAL,
         createdById: actorId ?? null,
@@ -302,35 +395,70 @@ export class LancamentosService {
     }
 
     const tipo = dto.type ?? atual.type;
-    this.conferirCategoria(dto.category ?? atual.category, tipo);
+    // sem categoria no pedido, a atual fica — se ainda couber no tipo
+    const categoriaNova =
+      dto.categoryId !== undefined || tipo !== atual.type
+        ? await this.categorias.paraLancamento(churchId, dto.categoryId, tipo)
+        : undefined;
+    const gravar =
+      categoriaNova === undefined
+        ? undefined
+        : gravarCategoria(categoriaNova, tipo);
+    const mudouDeCategoria =
+      !!gravar &&
+      (gravar.category !== atual.category ||
+        gravar.categoryId !== atual.categoryId);
     if (dto.userId) await this.conferirDizimista(churchId, dto.userId);
-    await this.conferirConta(churchId, dto.bankAccountId);
+    const manual = atual.source === FinancialEntrySource.MANUAL;
+    const onde =
+      manual && (dto.method !== undefined || dto.bankAccountId !== undefined)
+        ? await this.formaEConta(churchId, {
+            method: dto.method === undefined ? atual.method : dto.method,
+            bankAccountId:
+              dto.bankAccountId === undefined
+                ? atual.bankAccountId
+                : dto.bankAccountId,
+          })
+        : null;
+    const eraDinheiro = atual.method === FinancialMethod.CASH;
+    const ehDinheiro = onde?.method === FinancialMethod.CASH;
+    const descricao = dto.description?.trim() || null;
 
     const salvo = await this.prisma.financialEntry.update({
       where: { id },
       data: {
-        ...(atual.source === FinancialEntrySource.MANUAL
+        ...(manual
           ? {
               ...(dto.type ? { type: dto.type } : {}),
               ...(dto.amount !== undefined ? { amount: dto.amount } : {}),
               ...(dto.date ? { date: paraDia(dto.date) } : {}),
-              ...(dto.method !== undefined ? { method: dto.method } : {}),
-              ...(dto.bankAccountId !== undefined
-                ? { bankAccountId: dto.bankAccountId }
+              ...(onde ?? {}),
+              // virou dinheiro: não espera mais o banco. Deixou de ser: espera
+              ...(onde && ehDinheiro !== eraDinheiro && !atual.reconciledWithId
+                ? this.noCaixa(onde.method, actorId)
                 : {}),
             }
           : {}),
         // trocar a categoria é dizer o que o lançamento é; gravar de novo a
         // mesma não confirma o dízimo sugerido — para isso há o botão
-        ...(dto.category && dto.category !== atual.category
-          ? { category: dto.category, ...this.decididoPor(actorId) }
+        ...(mudouDeCategoria
+          ? { ...gravar, ...this.decididoPor(actorId) }
+          : {}),
+        ...(dto.checkedBy !== undefined
+          ? { checkedBy: dto.checkedBy?.trim() || null }
           : {}),
         ...(dto.time !== undefined && dto.time !== atual.time
           ? this.horaDigitada(dto.time, actorId)
           : {}),
-        ...(dto.description !== undefined
-          ? { description: dto.description.trim() }
-          : {}),
+        // no do banco, o texto do extrato fica guardado; em branco, volta a
+        // aparecer a descrição da categoria
+        ...(dto.description === undefined
+          ? {}
+          : manual
+          ? descricao
+            ? { description: descricao }
+            : {}
+          : { customDescription: descricao }),
         ...(dto.userId !== undefined ? { userId: dto.userId } : {}),
         updatedById: actorId ?? null,
       },
@@ -351,6 +479,46 @@ export class LancamentosService {
       );
     }
     await this.prisma.financialEntry.delete({ where: { id } });
+  }
+
+  /**
+   * A mesma categoria para vários. Escolher é decidir: o que estava sugerido
+   * como dízimo deixa de esperar confirmação.
+   */
+  async categorizar(
+    churchId: string,
+    ids: string[],
+    categoryId: string | null,
+    actorId?: string,
+  ) {
+    const tipos = await this.prisma.financialEntry.groupBy({
+      by: ['type'],
+      where: { churchId, id: { in: ids } },
+      _count: { _all: true },
+    });
+    if (tipos.length > 1 && categoryId) {
+      throw new BadRequestException(
+        'Há entradas e saídas juntas: marque só de um tipo para dar a categoria',
+      );
+    }
+    let quantos = 0;
+    for (const { type } of tipos) {
+      const categoria = await this.categorias.paraLancamento(
+        churchId,
+        categoryId,
+        type,
+      );
+      const { count } = await this.prisma.financialEntry.updateMany({
+        where: { churchId, type, id: { in: ids } },
+        data: {
+          ...gravarCategoria(categoria, type),
+          ...this.decididoPor(actorId),
+          updatedById: actorId ?? null,
+        },
+      });
+      quantos += count;
+    }
+    return { categorizados: quantos };
   }
 
   /**
@@ -456,19 +624,6 @@ export class LancamentosService {
 
   // ----------------------------------------------------------------------
 
-  private conferirCategoria(
-    categoria: FinancialCategory,
-    tipo: FinancialEntryType,
-  ) {
-    if (!categoriaCabeNoTipo(categoria, tipo)) {
-      throw new BadRequestException(
-        tipo === FinancialEntryType.INCOME
-          ? 'Esta categoria é de saída, e o lançamento é uma entrada'
-          : 'Esta categoria é de entrada, e o lançamento é uma saída',
-      );
-    }
-  }
-
   /** O dizimista do lançamento precisa ser membro desta igreja */
   private async conferirDizimista(churchId: string, userId?: string | null) {
     if (!userId) return;
@@ -481,14 +636,47 @@ export class LancamentosService {
     }
   }
 
-  /** A conta do lançamento precisa ser desta igreja e estar em uso */
-  private async conferirConta(churchId: string, contaId?: string | null) {
-    if (!contaId) return;
-    const conta = await this.prisma.bankAccount.findFirst({
-      where: { id: contaId, churchId },
+  /**
+   * A forma e a conta juntas, porque uma diz a outra: dinheiro fica no caixa, e
+   * o que está no caixa é dinheiro. Com um caixa só, nem precisa escolher.
+   */
+  private async formaEConta(
+    churchId: string,
+    {
+      method,
+      bankAccountId,
+    }: { method: FinancialMethod | null; bankAccountId: string | null },
+  ) {
+    const conta = bankAccountId
+      ? await this.prisma.bankAccount.findFirst({
+          where: { id: bankAccountId, churchId },
+          select: { id: true, kind: true },
+        })
+      : null;
+    if (bankAccountId && !conta) {
+      throw new BadRequestException('Conta não encontrada');
+    }
+    if (conta?.kind === BankAccountKind.CASH) {
+      return { method: FinancialMethod.CASH, bankAccountId: conta.id };
+    }
+    if (method !== FinancialMethod.CASH) return { method, bankAccountId };
+    if (conta) {
+      throw new BadRequestException(
+        'Dinheiro em espécie fica no caixa, e não numa conta de banco',
+      );
+    }
+    const caixas = await this.prisma.bankAccount.findMany({
+      where: { churchId, kind: BankAccountKind.CASH, active: true },
       select: { id: true },
     });
-    if (!conta) throw new BadRequestException('Conta não encontrada');
+    return { method, bankAccountId: caixas.length === 1 ? caixas[0].id : null };
+  }
+
+  /** O dinheiro em espécie nunca vai aparecer no extrato: não fica pendente */
+  private noCaixa(method: FinancialMethod | null, actorId?: string) {
+    return method === FinancialMethod.CASH
+      ? { notInBankAt: new Date(), notInBankById: actorId ?? null }
+      : { notInBankAt: null, notInBankById: null };
   }
 
   /** A hora que a pessoa digitou, com quem e quando; nula apaga */
@@ -540,6 +728,19 @@ export async function membrosPorCpf(
   );
 }
 
+/** Só o manual que deveria estar no extrato fica pendente */
+function situacaoDe(
+  l: Pick<
+    FinancialEntry,
+    'source' | 'method' | 'reconciledWithId' | 'notInBankAt'
+  > & { reconciledBy: { id: string } | null },
+) {
+  if (l.reconciledWithId || l.reconciledBy) return 'CONCILIADO' as const;
+  if (veioDoBanco(l.source)) return 'DO_BANCO' as const;
+  if (l.method === FinancialMethod.CASH) return 'ESPECIE' as const;
+  return l.notInBankAt ? ('FORA_DO_BANCO' as const) : ('PENDENTE' as const);
+}
+
 /** Valor como número e data como "2026-10-03", que é o que a tela usa */
 export function paraTela(
   l: FinancialEntry & {
@@ -551,10 +752,16 @@ export function paraTela(
   return {
     id: l.id,
     type: l.type,
+    /** TITHE e OFFERING; nas outras, quem diz é `categoryId` */
     category: l.category,
+    categoryId: l.categoryId,
     amount: Number(l.amount),
     date: doDia(l.date),
+    /** no do banco, o texto do extrato */
     description: l.description,
+    /** a que a pessoa escreveu no do banco: vale mais que a da categoria */
+    customDescription: l.customDescription,
+    checkedBy: l.checkedBy,
     method: l.method,
     /** "17:57", ou nula quando o banco não mandou e ninguém digitou */
     time: l.time,
@@ -576,6 +783,7 @@ export function paraTela(
     conciliado: !!(l.reconciledWithId || l.reconciledBy),
     /** o par: o id do lado de lá, para a tela de conciliação */
     conciliadoCom: l.reconciledWithId ?? l.reconciledBy?.id ?? null,
+    situacao: situacaoDe(l),
     /** manual confirmado fora do extrato (dinheiro em espécie) */
     naoConstaNoBanco: !!l.notInBankAt,
     createdAt: l.createdAt,

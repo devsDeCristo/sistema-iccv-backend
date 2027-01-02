@@ -30,6 +30,8 @@ model Church {
   /// Onde o dinheiro está: bancos, espécie e capital. Ver `BankAccount`.
   bankAccounts       BankAccount[]
   statementImports   BankStatementImport[]
+  /// As categorias de entrada e saída que a igreja cadastrou
+  treasuryCategories TreasuryCategory[]
   /// Membros: quem é desta igreja, quem pediu para entrar e as famílias
   members            User[]                  @relation("MemberOf")
   membershipRequests User[]                  @relation("MembershipRequest")
@@ -1776,6 +1778,16 @@ model FinancialEntry {
   /// por arquivo. É por ele que o CSV, que não traz código, não duplica o OFX.
   contentKey     String?
 
+  /// A categoria que a igreja cadastrou. Nula no dízimo e na oferta, que o
+  /// sistema conhece por `category`, e no que ainda não foi classificado.
+  categoryId       String?
+  treasuryCategory TreasuryCategory? @relation(fields: [categoryId], references: [id], onDelete: NoAction)
+  /// A descrição que a pessoa escreveu no lançamento do banco. Sem ela, aparece
+  /// a da categoria. `description` continua sendo o texto do extrato.
+  customDescription String?
+  /// Quem contou o dinheiro em espécie ("Ana e João")
+  checkedBy        String?
+
   /// O sistema sugeriu dízimo e ninguém confirmou ainda: não conta como dízimo
   needsConfirmation Boolean   @default(false)
   /// Quando uma pessoa deu a categoria (confirmou, trocou ou conciliou). Com
@@ -1828,6 +1840,7 @@ model FinancialEntry {
   @@index([churchId, date])
   @@index([churchId, account, date])
   @@index([bankAccountId, date])
+  @@index([categoryId])
   @@index([userId])
   @@map("financial_entries")
 }
@@ -1867,9 +1880,73 @@ model BankAccount {
   church  Church                @relation(fields: [churchId], references: [id], onDelete: Cascade)
   entries FinancialEntry[]
   imports BankStatementImport[]
+  counts  CashCount[]
 
   @@unique([churchId, bankCode, number])
   @@map("bank_accounts")
+}
+
+/// Uma categoria de entrada ou de saída, cadastrada pela igreja. De fábrica só
+/// existem Dízimo e Oferta (`system`), que o sistema usa para achar o dizimista
+/// e somar os dízimos; o resto cada igreja cria ou importa.
+model TreasuryCategory {
+  id       String             @id @default(uuid())
+  churchId String
+  type     FinancialEntryType
+  name     String
+  /// Aparece na coluna "Descrição" dos lançamentos desta categoria
+  description String?
+  /// "Despesas gerais", "Outras receitas": junta as categorias no relatório
+  group       String?
+  /// A linha do relatório em que ela soma; vazia, é o próprio nome
+  reportLine  String?
+  /// "#9FC5E8"
+  color       String? @db.VarChar(7)
+  active      Boolean @default(true)
+  /// TITHE ou OFFERING; nulo nas da igreja
+  system      FinancialCategory?
+
+  /// Conta como receita ou despesa. Transferência entre contas não conta: muda
+  /// o saldo da conta, e não o resultado.
+  inTotals         Boolean @default(true)
+  /// Dinheiro que passa pela conta e não é da administração: fica à parte
+  administrative   Boolean @default(true)
+  /// Entra na base do repasse percentual (na Cidade Verde, o do CAEB)
+  inRemittanceBase Boolean @default(false)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  createdById String?
+  updatedById String?
+
+  church  Church           @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  entries FinancialEntry[]
+
+  @@unique([churchId, type, name])
+  @@unique([churchId, system])
+  @@map("treasury_categories")
+}
+
+/// Uma contagem do dinheiro em espécie: quantas cédulas e moedas havia, e se
+/// batia com o saldo do caixa naquela hora.
+model CashCount {
+  id            String   @id @default(uuid())
+  bankAccountId String
+  date          DateTime @db.Date
+  /// Quantidade por valor em centavos: {"5000": 3, "25": 10}
+  pieces        Json
+  total         Decimal  @db.Decimal(12, 2)
+  systemBalance Decimal  @db.Decimal(12, 2)
+  checkedBy     String?
+  note          String?
+
+  createdAt   DateTime @default(now())
+  createdById String?
+
+  bankAccount BankAccount @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
+
+  @@index([bankAccountId, createdAt])
+  @@map("cash_counts")
 }
 
 enum BankAccountKind {

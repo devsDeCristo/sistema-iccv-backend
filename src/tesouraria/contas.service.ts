@@ -7,7 +7,9 @@ import {
 import {
   BankAccount,
   BankAccountKind,
+  FinancialEntrySource,
   FinancialEntryType,
+  FinancialMethod,
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
@@ -124,7 +126,29 @@ export class ContasService {
         updatedById: actorId ?? null,
       },
     });
+    if (conta.kind === BankAccountKind.CASH) await this.trazerEspecie(conta);
     return paraTela(conta);
+  }
+
+  /**
+   * O primeiro caixa da igreja recebe o que já foi lançado em dinheiro depois
+   * do saldo inicial: sem isto ele nasceria com o saldo errado.
+   */
+  private async trazerEspecie(caixa: BankAccount) {
+    const caixas = await this.prisma.bankAccount.count({
+      where: { churchId: caixa.churchId, kind: BankAccountKind.CASH },
+    });
+    if (caixas > 1) return;
+    await this.prisma.financialEntry.updateMany({
+      where: {
+        churchId: caixa.churchId,
+        source: FinancialEntrySource.MANUAL,
+        method: FinancialMethod.CASH,
+        bankAccountId: null,
+        date: { gt: caixa.openingDate },
+      },
+      data: { bankAccountId: caixa.id },
+    });
   }
 
   async atualizar(

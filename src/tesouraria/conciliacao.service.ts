@@ -7,6 +7,7 @@ import {
 import { FinancialEntrySource } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { diaEmBrasilia, veioDoBanco } from './categorias';
+import { DO_SISTEMA } from './categorias.service';
 import { sugerirPares } from './conciliacao';
 import { arredondar, paraDia } from './dizimistas.service';
 import { DA_ADMINISTRATIVA, PARA_TELA, paraTela } from './lancamentos.service';
@@ -245,7 +246,12 @@ export class ConciliacaoService {
     await this.prisma.financialEntry.update({
       where: { id: banco.id },
       data: {
-        category: manual.category,
+        // manual sem categoria não apaga a que o do banco já tinha
+        ...(manual.categoryId || DO_SISTEMA.includes(manual.category)
+          ? { category: manual.category, categoryId: manual.categoryId }
+          : {}),
+        // o que a pessoa escreveu diz mais que o texto do extrato
+        customDescription: banco.customDescription ?? manual.description,
         userId: manual.userId ?? banco.userId,
         // a pessoa já disse o que é no manual: não há o que confirmar
         needsConfirmation: false,

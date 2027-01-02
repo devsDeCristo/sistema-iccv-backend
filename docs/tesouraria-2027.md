@@ -29,6 +29,14 @@ Complementada em 01/01/2027 com a leitura do código, de extratos reais do Cora 
 - **Migrations:** enquanto a etapa não for aprovada, rodam só no banco de desenvolvimento. Antes da `homolog`, testar numa cópia do banco.
 - **Dados reais** (extrato, planilha, nome, CPF) não entram na branch, nem como arquivo de teste.
 
+## Situação (02/01/2027)
+
+Na branch, sem ir para a `homolog`:
+
+- **Feito:** contas e saldos (item 2), importação do Cora em OFX e CSV (seção 6), hora editável (6.5), confirmar dízimo (7.3), **categorias da igreja com importação por CSV** (item 1), **caixa em espécie com contagem** (item 4) e **relatório em PDF e planilha** (seção 8, sem o fechamento e sem o CAEB).
+- **Decidido pela tesouraria:** o que vem do banco é o que vale. Lançamentos é a tela principal e Conciliação é a última, só para o raro caso do lançado à mão que depois aparece no extrato. De fábrica, só as categorias Dízimo e Oferta.
+- **Falta:** fechamento do mês (item 5), regras configuráveis (seção 10), observação e dúvidas (seção 11), trazer para a Administrativa (seção 12), repasse do CAEB (8.6) e migração de 2026 (seção 9).
+
 ## Princípios
 
 1. **Regra é configuração, nunca código.** O sistema atende várias igrejas. O que aqui aparece como "nossa regra" é a **configuração da Cidade Verde**, e cada igreja define a sua (seção 10).
