@@ -26,6 +26,7 @@ import {
   resolveImageExtension,
   uploadImageFirebase,
 } from 'src/utils/uploadImgFirebase';
+import { ASSINATURAS } from 'src/utils/assinaturaDoArquivo';
 import {
   AcompanharCandidaturaDto,
   AtualizarOportunidadeDto,
@@ -893,15 +894,6 @@ const AINDA_PENDENTE = (userId: string): Prisma.OpportunityWhereInput => ({
   proposedById: userId,
   status: OpportunityStatus.PENDING,
 });
-
-/** A assinatura de cada formato aceito: o mime vem do cliente */
-const ASSINATURAS: Record<string, (b: Buffer) => boolean> = {
-  png: (b) => b.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])),
-  jpg: (b) => b.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])),
-  webp: (b) =>
-    b.subarray(0, 4).toString('latin1') === 'RIFF' &&
-    b.subarray(8, 12).toString('latin1') === 'WEBP',
-};
 
 /**
  * Só PNG, JPG e WebP, com o conteúdo batendo com o tipo. Qualquer membro

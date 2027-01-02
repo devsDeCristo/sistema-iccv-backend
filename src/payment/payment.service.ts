@@ -62,6 +62,7 @@ import { eventoTerminou } from 'src/certificado/certificado-regras';
 import { termoDeRecebimento } from './termo-de-recebimento';
 import { InscricaoPagaService } from 'src/event/inscricao-paga.service';
 import { triarComprovante } from './triagem-do-comprovante';
+import { tipoDoComprovante } from 'src/utils/assinaturaDoArquivo';
 /**
  * Os estados que só se alcançam quando alguém declara, pela mão, que o
  * dinheiro chegou ou está a caminho: baixa direta e comprovante anexado.
@@ -164,11 +165,8 @@ const EQUIPE_DO_COMPROVANTE = {
 } as const;
 const PRIMEIRO_DADO = { createdAt: 'asc' } as const;
 
-const ACCEPTED_RECEIPT_MIME_TYPES = [
-  'image/png',
-  'image/jpeg',
-  'application/pdf',
-];
+const COMPROVANTE_RECUSADO =
+  'O comprovante precisa ser PNG, JPG, WebP ou PDF. Se não der certo, tire um print do comprovante e envie o print.';
 
 const TAMANHO_MAXIMO_DO_COMPROVANTE = 10 * 1024 * 1024;
 
@@ -1392,11 +1390,8 @@ export class PaymentService {
       throw new BadRequestException('Este pagamento já foi recebido');
     }
     if (!arquivo) throw new BadRequestException('Anexe o comprovante');
-    if (!ACCEPTED_RECEIPT_MIME_TYPES.includes(arquivo.mimetype)) {
-      throw new BadRequestException(
-        'O comprovante precisa ser PNG, JPG ou PDF',
-      );
-    }
+    const tipo = tipoDoComprovante(arquivo.buffer);
+    if (!tipo) throw new BadRequestException(COMPROVANTE_RECUSADO);
     if (arquivo.size > TAMANHO_MAXIMO_DO_COMPROVANTE) {
       throw new BadRequestException('O comprovante pode ter até 10 MB');
     }
@@ -1405,7 +1400,7 @@ export class PaymentService {
     const caminho = `events/${eventId}/payments/receipt-${
       checkout.payment.id
     }-${Date.now()}`;
-    await salvarNoBucket(caminho, arquivo.buffer, arquivo.mimetype);
+    await salvarNoBucket(caminho, arquivo.buffer, tipo);
 
     const doPedido = {
       checkouts: { some: { referenceId } },
@@ -1426,7 +1421,7 @@ export class PaymentService {
           receivedFrom: PaymentReceived.EXTERNAL,
           payload: {
             comprovanteFilePath: caminho,
-            comprovanteFileType: arquivo.mimetype,
+            comprovanteFileType: tipo,
           },
         },
       }),
@@ -1441,7 +1436,8 @@ export class PaymentService {
     // a leitura demora uns segundos e não decide nada: fora da resposta
     this.anotarTriagem(
       pagamentos.map((p) => p.id),
-      arquivo,
+      arquivo.buffer,
+      tipo,
       checkout,
     ).catch((erro) =>
       this.logger.error(
@@ -1455,14 +1451,15 @@ export class PaymentService {
   /** O resultado da leitura do comprovante, no payload de cada pagamento */
   private async anotarTriagem(
     paymentIds: string[],
-    arquivo: Express.Multer.File,
+    arquivo: Buffer,
+    tipo: string,
     checkout: {
       pixCode: string | null;
       chargedAmountCents: number | null;
       createdAt: Date;
     },
   ) {
-    const triagem = await triarComprovante(arquivo.buffer, arquivo.mimetype, {
+    const triagem = await triarComprovante(arquivo, tipo, {
       valorEmCentavos: checkout.chargedAmountCents,
       geradoEm: checkout.createdAt,
       codigoPix: checkout.pixCode,
@@ -1955,12 +1952,8 @@ export class PaymentService {
       // O front filtra, mas o `accept` do input não é garantia nenhuma — já
       // chegou aqui .txt de drag-and-drop do app Fotos, que virou comprovante
       // "enviado" e não abre em lugar nenhum.
-      if (!ACCEPTED_RECEIPT_MIME_TYPES.includes(payload.receiptFile.mimetype)) {
-        throw new BadRequestException(
-          'O comprovante precisa ser PNG, JPG ou PDF',
-        );
-      }
-      fileType = payload.receiptFile.mimetype;
+      fileType = tipoDoComprovante(payload.receiptFile.buffer) ?? undefined;
+      if (!fileType) throw new BadRequestException(COMPROVANTE_RECUSADO);
       // Arquivo privado, sem URL pública: o comprovante tem nome, banco e
       // valor de quem pagou. Quem lê é a API (`comprovante`), depois de
       // conferir quem pede — como o currículo. Até 30/11/2026 ia por

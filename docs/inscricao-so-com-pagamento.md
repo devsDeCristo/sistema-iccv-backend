@@ -146,7 +146,8 @@ Nenhum gateway confirma este Pix, então o comprovante faz esse papel:
 - `GET .../payments/pix/:referenceId` traz `receiptRequired` (intenção ainda
   sem comprovante) e `receiptSent`.
 - `POST events/:idEvent/users/:idUser/payments/pix/:referenceId/receipt`
-  (multipart `receiptFile`, imagem ou PDF até 10 MB) salva o arquivo no bucket,
+  (multipart `receiptFile`, PNG, JPG, WebP ou PDF até 10 MB, reconhecido pelo
+  conteúdo e não pelo mime do envio) salva o arquivo no bucket,
   marca o pagamento `PAID` (Pix, origem `EXTERNAL`) e chama `concluir`. A
   inscrição sai **sempre** como **pago – ação necessária**
   (`reviewRequired = true`). Aceita também intenção já cancelada por uma
