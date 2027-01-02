@@ -279,7 +279,8 @@ Arquivos: `src/auth/password-reset/password-reset.controller.ts`,
   Responde `400` (não `401` — no front, 401 derruba o login). A contagem é em
   memória do processo (`ponytail`: zera em restart, não é compartilhada entre
   réplicas — migrar para banco/Redis se a API rodar com mais de uma
-  instância).
+  instância). O 5º erro avisa no Discord (`docs/sessoes.md`). Uma conferência
+  por vez para cada pessoa; outra ao mesmo tempo recebe `409`.
 - Mesma trava usada em `UserService.updateMe` ao trocar o e-mail (exige a
   senha atual).
 - A nova senha precisa ser diferente da atual, senão `400`.

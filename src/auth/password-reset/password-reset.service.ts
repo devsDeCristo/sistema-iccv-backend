@@ -270,7 +270,7 @@ export class PasswordResetService {
       throw new UnauthorizedException('Sessão inválida');
     }
 
-    await conferirSenhaAtual(userId, atual, user.password);
+    await conferirSenhaAtual(userId, atual, user);
 
     if (await bcrypt.compare(nova, user.password)) {
       throw new BadRequestException(

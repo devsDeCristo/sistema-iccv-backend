@@ -791,7 +791,7 @@ export class UserService {
   async updateMe(userId: string, dto: UpdateMeDto) {
     const atual = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { cpf: true, email: true, password: true },
+      select: { cpf: true, email: true, password: true, fullName: true },
     });
 
     if (!atual) {
@@ -823,7 +823,7 @@ export class UserService {
           'Para trocar o e-mail, confirme a sua senha atual',
         );
       }
-      await conferirSenhaAtual(userId, currentPassword, atual.password);
+      await conferirSenhaAtual(userId, currentPassword, atual);
     }
 
     return this.update(userId, dados as UserDTO, userId, { peloPerfil: true });
@@ -1131,7 +1131,7 @@ export class UserService {
     );
 
     // sem o motivo: ele é interno, só o super admin vê
-    void avisarDiscord(
+    avisarDiscord(
       `⛔ Conta bloqueada: **${limpo(alvo.fullName)}** (${
         ROLE_LABELS[alvo.role] ?? 'Usuário'
       }), por ${limpo(quemPede.fullName)}`,

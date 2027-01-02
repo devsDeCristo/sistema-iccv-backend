@@ -44,6 +44,8 @@ export interface RequestContext {
   userId?: string | null;
   /** a sessão do token (`sid`); nula fora de sessão */
   sessionId?: string | null;
+  /** IP de quem pediu; nulo fora de HTTP */
+  ip?: string;
   /** de onde partiu a escrita, no registro de atividades */
   origem?: OrigemDoLog;
   /**

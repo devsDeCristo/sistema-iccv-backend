@@ -1,5 +1,8 @@
 import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
+import { avisarDiscord, limpo } from 'src/common/discord';
+import { getRequestContext } from 'src/context/request.context';
+import { umaTentativaPorVez } from './protecao-de-login';
 
 /** O mesmo custo para toda senha e todo código guardado com bcrypt */
 export const BCRYPT_ROUNDS = 10;
@@ -35,15 +38,28 @@ const errosDeSenhaAtual = new Map<
  *
  * A sessão sozinha não basta: quem pega um navegador aberto não pode, só com
  * ele, trocar a senha ou o e-mail de recuperação e tomar a conta. Cinco erros
- * travam a conferência por 15 minutos, contra tentativa e erro.
+ * travam a conferência por 15 minutos, contra tentativa e erro, e avisam no
+ * Discord: quem está logado e não sabe a senha pode ter pego a sessão de outro.
+ *
+ * Uma por vez: em paralelo, todas liam a mesma contagem e a trava não fechava.
  *
  * Erra com 400, e não 401: no front, 401 é sessão vencida e derruba o login.
  */
-export async function conferirSenhaAtual(
+export function conferirSenhaAtual(
   userId: string,
   senha: string | undefined,
-  hash: string,
+  user: { password: string; fullName: string },
 ): Promise<void> {
+  return umaTentativaPorVez(`senha-atual:${userId}`, () =>
+    conferir(userId, senha, user),
+  );
+}
+
+async function conferir(
+  userId: string,
+  senha: string | undefined,
+  user: { password: string; fullName: string },
+) {
   const agora = Date.now();
   const registro = errosDeSenhaAtual.get(userId);
 
@@ -54,7 +70,7 @@ export async function conferirSenhaAtual(
     );
   }
 
-  if (senha && (await bcrypt.compare(senha, hash))) {
+  if (senha && (await bcrypt.compare(senha, user.password))) {
     errosDeSenhaAtual.delete(userId);
     return;
   }
@@ -66,6 +82,15 @@ export async function conferirSenhaAtual(
     quantos,
     travadoAte: quantos >= ERROS_TOLERADOS ? agora + TRAVA_MS : undefined,
   });
+  if (quantos === ERROS_TOLERADOS) {
+    avisarDiscord(
+      `🔒 Senha atual errada ${ERROS_TOLERADOS} vezes, já dentro da conta: **${limpo(
+        user.fullName,
+      )}**\nPode ser sessão roubada. Conferência travada por 15 minutos. IP \`${
+        getRequestContext().ip ?? '?'
+      }\``,
+    );
+  }
 
   throw new BadRequestException('Senha atual incorreta');
 }

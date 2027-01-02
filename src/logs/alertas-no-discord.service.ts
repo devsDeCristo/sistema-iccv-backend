@@ -7,8 +7,6 @@ import { Alerta } from './alertas-de-sessao';
 import { SessoesService } from './sessoes.service';
 
 const DIA_MS = 24 * 60 * 60 * 1000;
-/** Linhas por mensagem: cabe no teto de 2000 caracteres do Discord */
-const TETO_DE_LINHAS = 6;
 
 /** Médios do dia a dia (Wi-Fi ↔ 4G, senha esquecida): só valem aviso em admin */
 const COMUNS = ['ip_novo', 'uso_simultaneo', 'aba_outra_rede', 'senha_errada'];
@@ -27,7 +25,7 @@ export function vaiParaODiscord(alerta: Alerta, role?: number | null) {
 @Injectable()
 export class AlertasNoDiscordService {
   // shortcut: memória do processo — cada deploy repete os alertas ainda
-  // ativos numa mensagem; com réplicas da API, vira tabela no banco
+  // ativos; com réplicas da API, vira tabela no banco
   private readonly enviados = new Map<string, number>();
 
   constructor(private readonly sessoes: SessoesService) {}
@@ -53,24 +51,15 @@ export class AlertasNoDiscordService {
         chave: [a.tipo, a.nivel, a.sessionId ?? a.userId ?? a.alvo].join(),
       }))
       .filter((a) => !this.enviados.has(a.chave));
-    if (!novos.length) return;
 
-    const linhas = novos
-      .slice(0, TETO_DE_LINHAS)
-      .map(
-        (a) =>
-          `${a.nivel === 'alta' ? '🚨' : '⚠️'} **${a.titulo}**` +
-          `${a.user ? ` — ${limpo(a.user.name)}` : ''}\n${limpo(
-            a.detalhe,
-            200,
-          )}`,
+    for (const a of novos) {
+      const de = a.user ? ` — ${limpo(a.user.name)}` : '';
+      avisarDiscord(
+        `${a.nivel === 'alta' ? '🚨' : '⚠️'} **${a.titulo}**${de}\n${
+          a.detalhe
+        }`,
       );
-    const resto = novos.length - linhas.length;
-    if (resto) linhas.push(`… e mais ${resto} no painel de sessões.`);
-
-    // não entregue: fica para a próxima rodada
-    if (await avisarDiscord(linhas.join('\n'))) {
-      novos.forEach((a) => this.enviados.set(a.chave, agora));
+      this.enviados.set(a.chave, agora);
     }
   }
 }

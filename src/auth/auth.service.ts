@@ -309,14 +309,14 @@ export class AuthService {
     });
   }
 
-  /** Sem `await` em quem chama: a resposta do login não espera o Discord */
+  /** 3ª, 6ª e 9ª senha errada: aviso no Discord */
   private avisarBloqueio(
     user: Parameters<typeof perfilEfetivo>[0] & { fullName: string },
     prazo: string,
     falhas: Date[],
     contexto?: ContextoDeLogin,
   ) {
-    void avisarDiscord(
+    avisarDiscord(
       `🔒 Login bloqueado ${prazo}: **${limpo(user.fullName)}** (${
         ROLE_LABELS[perfilEfetivo(user)]
       }) errou a senha ${falhas.length} vezes\n${deOnde(contexto)}`,
@@ -334,13 +334,13 @@ export class AuthService {
       user.role === Role.ADMIN
         ? user.churchRoles
             .filter((v) => v.role === Role.ADMIN)
-            .map((v) => limpo(v.church.name))
+            .map((v) => v.church.name)
             .join(', ')
         : '';
-    void avisarDiscord(
+    avisarDiscord(
       `🔑 **${ROLE_LABELS[user.role]}** entrou no sistema: **${limpo(
         user.fullName,
-      )}**${igrejas && ` — ${igrejas}`}\n${
+      )}**${igrejas && ` — ${limpo(igrejas, 200)}`}\n${
         method === LoginMethod.GOOGLE ? 'Pelo Google' : 'Com senha'
       }, ${deOnde(contexto)}`,
     );

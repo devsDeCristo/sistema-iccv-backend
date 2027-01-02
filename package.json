@@ -88,12 +88,16 @@
     "seed": "ts-node prisma/seed.ts"
   },
   "jest": {
+    "maxWorkers": 4,
     "moduleFileExtensions": [
       "js",
       "json",
       "ts"
     ],
     "rootDir": "src",
+    "setupFiles": [
+      "<rootDir>/../test/sem-discord.ts"
+    ],
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"

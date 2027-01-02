@@ -258,6 +258,7 @@ Com `DISCORD_WEBHOOK_URL` preenchida, o sistema publica num canal do Discord.
 | --- | --- | --- |
 | 🔑 entrou no sistema | login de dev, super admin ou admin de igreja, por senha ou Google | `AuthService.login`, na hora |
 | 🔒 login bloqueado | 3ª, 6ª e 9ª senha errada, de qualquer conta | `AuthService.conferirLogin`, na hora |
+| 🔒 senha atual errada | 5º erro de quem já está logado (trocar senha ou e-mail, vincular Google): possível sessão roubada | `conferirSenhaAtual`, na hora |
 | ⛔ conta bloqueada | bloqueio pelo painel; sem o motivo, que é interno | `UserService.bloquear`, na hora |
 | 🚨 / ⚠️ anomalia | os alertas do painel acima | `AlertasNoDiscordService`, a cada minuto |
 
@@ -266,10 +267,17 @@ Com `DISCORD_WEBHOOK_URL` preenchida, o sistema publica num canal do Discord.
   dev, super admin ou admin, porque no resto das pessoas são do dia a dia. Os
   baixos não vão, nem o `login_travado`, que o próprio login já avisou.
 - **Repetição:** cada alerta avisa uma vez a cada 24h, e de novo se subir de
-  nível. A memória é do processo: depois de um deploy, os ainda ativos voltam
-  numa mensagem só.
-- **Falha:** o login não espera o Discord. Aviso da hora que falha se perde
-  (fica no log); o de anomalia tenta de novo no minuto seguinte.
+  nível. A memória é do processo: depois de um deploy, os ainda ativos voltam.
+- **Fila:** ninguém espera o Discord. Os avisos passam por uma fila na memória
+  e o que se acumula vai junto numa mensagem, porque o Discord limita as
+  mensagens por minuto: sem isso, uma rajada de bloqueios provocada de
+  propósito esconderia um admin entrando. Discord fora do ar: tenta de novo a
+  cada minuto (a hora no texto é a do fato). Reiniciar a API perde o que
+  estava na fila.
+- **Nomes** passam por `limpo`: o cadastro é público, e o nome poderia trazer
+  link, convite ou menção.
+- **Testes** nunca publicam: `test/sem-discord.ts` esvazia a variável, que o
+  `@prisma/client` carregaria do `.env`.
 - **Privacidade:** vão nome, perfil, igreja, IP e navegador. CPF, e-mail e
   motivo do bloqueio, não. O canal deve ser privado.
 - Tesouraria e admin de evento (`EventAdmin`) não geram aviso de entrada.
@@ -332,3 +340,4 @@ diferentes quebrariam esse vínculo.
 - `src/logs/alertas-de-sessao.spec.ts`: cada regra de alerta e `juntarFontes`.
 - `src/logs/logs-acesso.spec.ts`: o painel é só do dev.
 - `src/logs/alertas-no-discord.spec.ts`: o que vai para o Discord, sem repetir.
+- `src/common/discord.spec.ts`: a fila (rajada, limite, Discord fora do ar) e a limpeza dos nomes.

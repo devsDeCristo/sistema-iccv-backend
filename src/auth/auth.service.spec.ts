@@ -2,6 +2,12 @@ import * as bcrypt from 'bcrypt';
 import { UserService } from 'src/user/user.service';
 import { AuthService } from './auth.service';
 import { Role } from './roles';
+import { avisarDiscord } from 'src/common/discord';
+
+jest.mock('src/common/discord', () => ({
+  ...jest.requireActual('src/common/discord'),
+  avisarDiscord: jest.fn(),
+}));
 
 /**
  * Login de quem administra igreja: é admin só se a igreja estiver ativa.
@@ -232,14 +238,7 @@ describe('AuthService — freio de senha errada', () => {
   });
 
   it('Discord: avisa na falha que bloqueia e na que trava, não nas outras', async () => {
-    process.env.DISCORD_WEBHOOK_URL = 'https://discord.invalid/x';
-    const enviadas: string[] = [];
-    const chamada = jest
-      .spyOn(global, 'fetch')
-      .mockImplementation(async (_url, init: any) => {
-        enviadas.push(JSON.parse(init.body).content);
-        return { ok: true } as any;
-      });
+    jest.mocked(avisarDiscord).mockClear();
     for (const anteriores of [0, 1, 2, 3, 8]) {
       await erroDe(
         logar(Role.USER, [], {
@@ -249,8 +248,7 @@ describe('AuthService — freio de senha errada', () => {
         }),
       );
     }
-    chamada.mockRestore();
-    delete process.env.DISCORD_WEBHOOK_URL;
+    const enviadas = jest.mocked(avisarDiscord).mock.calls.map(([m]) => m);
     expect(enviadas).toHaveLength(2);
     expect(enviadas[0]).toContain('bloqueado por 30 segundos');
     expect(enviadas[1]).toContain('até redefinir a senha');

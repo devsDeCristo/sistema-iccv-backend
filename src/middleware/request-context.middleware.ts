@@ -39,7 +39,7 @@ export class RequestContextInterceptor implements NestInterceptor {
 
     return new Observable((subscriber) => {
       requestContext.run(
-        { userId, sessionId, requestId, operation, source, origem },
+        { userId, sessionId, ip: req.ip, requestId, operation, source, origem },
         () => {
         next.handle().subscribe({
           next: (value) => subscriber.next(value),

@@ -244,7 +244,7 @@ export class GoogleService {
     });
     if (!user) throw new NotFoundException('Usuário não encontrado');
 
-    await conferirSenhaAtual(userId, senhaAtual, user.password);
+    await conferirSenhaAtual(userId, senhaAtual, user);
 
     const conta = await conferirTokenDoGoogle(credential);
     if (!conta.emailVerificado) {

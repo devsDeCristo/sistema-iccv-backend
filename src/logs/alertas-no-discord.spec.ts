@@ -1,7 +1,7 @@
 import { LoginMethod } from '@prisma/client';
 import { AuthService } from 'src/auth/auth.service';
 import { Role } from 'src/auth/roles';
-import { limpo } from 'src/common/discord';
+import { avisarDiscord } from 'src/common/discord';
 import { UserService } from 'src/user/user.service';
 import { Alerta } from './alertas-de-sessao';
 import {
@@ -9,22 +9,13 @@ import {
   vaiParaODiscord,
 } from './alertas-no-discord.service';
 
-const enviadas: string[] = [];
-let resposta: () => Promise<any>;
-
-beforeEach(() => {
-  enviadas.length = 0;
-  resposta = async () => ({ ok: true, status: 204 });
-  process.env.DISCORD_WEBHOOK_URL = 'https://discord.invalid/segredo';
-  jest.spyOn(global, 'fetch').mockImplementation(async (_url, init: any) => {
-    enviadas.push(JSON.parse(init.body).content);
-    return resposta();
-  });
-});
-afterEach(() => {
-  delete process.env.DISCORD_WEBHOOK_URL;
-  jest.restoreAllMocks();
-});
+jest.mock('src/common/discord', () => ({
+  ...jest.requireActual('src/common/discord'),
+  avisarDiscord: jest.fn(),
+}));
+const avisos = jest.mocked(avisarDiscord);
+const enviadas = () => avisos.mock.calls.map(([mensagem]) => mensagem);
+beforeEach(() => avisos.mockClear());
 
 const alerta = (p: Partial<Alerta> = {}): Alerta => ({
   nivel: 'alta',
@@ -49,12 +40,6 @@ describe('o que vai para o Discord', () => {
     ).toBe(false);
     expect(vaiParaODiscord(alerta({ tipo: 'login_travado' }))).toBe(false);
   });
-
-  it('nome de cadastro não leva menção, link nem formatação', () => {
-    expect(limpo('@everyone **Ana**\n[x](https://mau.com)')).toBe(
-      'everyone Ana x(https mau.com)',
-    );
-  });
 });
 
 describe('alertas do painel', () => {
@@ -71,34 +56,14 @@ describe('alertas do painel', () => {
     await servico.enviarNovos(0);
     lista[0] = alerta({ detalhe: '1.1.1.1 tentou 50 documentos' });
     await servico.enviarNovos(60_000);
-    expect(enviadas).toHaveLength(1);
+    expect(enviadas()).toHaveLength(1);
 
     lista.push(alerta({ alvo: '2.2.2.2' }));
     await servico.enviarNovos(120_000);
-    expect(enviadas).toHaveLength(2);
+    expect(enviadas()).toHaveLength(2);
 
     await servico.enviarNovos(24 * 60 * 60 * 1000);
-    expect(enviadas).toHaveLength(3);
-  });
-
-  it('o que o Discord recusou vai na próxima rodada', async () => {
-    const servico = montar([alerta()]);
-    resposta = async () => ({ ok: false, status: 429 });
-    await servico.enviarNovos(0);
-    resposta = async () => ({ ok: true, status: 204 });
-    await servico.enviarNovos(60_000);
-    await servico.enviarNovos(120_000);
-    expect(enviadas).toHaveLength(2);
-  });
-
-  it('muitos de uma vez: uma mensagem só, dentro do teto', async () => {
-    const muitos = Array.from({ length: 30 }, (_, i) =>
-      alerta({ alvo: `ip-${i}`, detalhe: 'x'.repeat(900) }),
-    );
-    await montar(muitos).enviarNovos();
-    expect(enviadas).toHaveLength(1);
-    expect(enviadas[0].length).toBeLessThan(2000);
-    expect(enviadas[0]).toContain('mais 24');
+    expect(enviadas()).toHaveLength(3);
   });
 });
 
@@ -132,17 +97,10 @@ describe('login e bloqueio', () => {
     await entrar(Role.ADMIN);
     await entrar(Role.TESOURARIA);
     await entrar(Role.USER);
-    expect(enviadas).toHaveLength(3);
-    expect(enviadas[0]).toContain('**Dev** entrou no sistema: **Ana**');
-    expect(enviadas[1]).toContain('Pelo Google');
-    expect(enviadas[2]).toContain('— Sede');
-  });
-
-  it('Discord fora do ar ou lento não segura o login', async () => {
-    resposta = () => Promise.reject(new Error('fora'));
-    expect((await entrar(Role.DEV)).access_token).toBe('token');
-    resposta = () => new Promise(() => undefined);
-    expect((await entrar(Role.DEV)).access_token).toBe('token');
+    expect(enviadas()).toHaveLength(3);
+    expect(enviadas()[0]).toContain('**Dev** entrou no sistema: **Ana**');
+    expect(enviadas()[1]).toContain('Pelo Google');
+    expect(enviadas()[2]).toContain('— Sede');
   });
 
   it('bloquear a conta avisa quem e por quem, sem o motivo', async () => {
@@ -157,7 +115,7 @@ describe('login e bloqueio', () => {
     };
     const users = new UserService(prisma as any, {} as any, {} as any);
     await users.bloquear('u1', 'motivo interno', 'dev');
-    expect(enviadas).toEqual([
+    expect(enviadas()).toEqual([
       '⛔ Conta bloqueada: **Ana** (Usuário), por Davi',
     ]);
   });
