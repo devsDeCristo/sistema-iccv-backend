@@ -17,6 +17,8 @@ export type Alerta = {
   detalhe: string;
   userId?: string;
   sessionId?: string;
+  /** IP ou rota, no alerta que não é de uma pessoa: diz se é o mesmo de antes */
+  alvo?: string;
 };
 
 export const ORDEM_DO_NIVEL: Record<Nivel, number> = {

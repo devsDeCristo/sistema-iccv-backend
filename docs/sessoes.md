@@ -248,6 +248,32 @@ Do monitor do MW ficaram de fora o "sessão longa" (aqui a sessão não passa de
 24h) e o "fora do navegador" (o app manda o `User-Agent` do sistema, e todo
 uso pelo app viraria alerta).
 
+### Avisos no Discord (`src/common/discord.ts`)
+
+Com `DISCORD_WEBHOOK_URL` preenchida, o sistema publica num canal do Discord.
+É só saída: nada vem de lá para cá. O webhook é próprio, separado do da VM
+(`docs/deploy.md`), para os avisos aparecerem com outro nome na conversa.
+
+| Aviso | Quando | De onde sai |
+| --- | --- | --- |
+| 🔑 entrou no sistema | login de dev, super admin ou admin de igreja, por senha ou Google | `AuthService.login`, na hora |
+| 🔒 login bloqueado | 3ª, 6ª e 9ª senha errada, de qualquer conta | `AuthService.conferirLogin`, na hora |
+| ⛔ conta bloqueada | bloqueio pelo painel; sem o motivo, que é interno | `UserService.bloquear`, na hora |
+| 🚨 / ⚠️ anomalia | os alertas do painel acima | `AlertasNoDiscordService`, a cada minuto |
+
+- **Quais alertas vão** (`vaiParaODiscord`): todos os altos; dos médios,
+  `ip_novo`, `uso_simultaneo`, `aba_outra_rede` e `senha_errada` só de
+  dev, super admin ou admin, porque no resto das pessoas são do dia a dia. Os
+  baixos não vão, nem o `login_travado`, que o próprio login já avisou.
+- **Repetição:** cada alerta avisa uma vez a cada 24h, e de novo se subir de
+  nível. A memória é do processo: depois de um deploy, os ainda ativos voltam
+  numa mensagem só.
+- **Falha:** o login não espera o Discord. Aviso da hora que falha se perde
+  (fica no log); o de anomalia tenta de novo no minuto seguinte.
+- **Privacidade:** vão nome, perfil, igreja, IP e navegador. CPF, e-mail e
+  motivo do bloqueio, não. O canal deve ser privado.
+- Tesouraria e admin de evento (`EventAdmin`) não geram aviso de entrada.
+
 ### Linha do tempo
 
 Junta, num período (padrão 24h, máximo 31 dias):
@@ -305,3 +331,4 @@ diferentes quebrariam esse vínculo.
 - `src/auth/jwt.strategy/jwt.strategy.spec.ts`: token sem `sid` não vale.
 - `src/logs/alertas-de-sessao.spec.ts`: cada regra de alerta e `juntarFontes`.
 - `src/logs/logs-acesso.spec.ts`: o painel é só do dev.
+- `src/logs/alertas-no-discord.spec.ts`: o que vai para o Discord, sem repetir.

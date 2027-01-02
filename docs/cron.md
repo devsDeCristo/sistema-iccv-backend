@@ -22,6 +22,7 @@ agrupável, em vez de linhas soltas sem origem.
 | --- | --- | --- |
 | `reconcilePayments` | `EVERY_3_HOURS` | reconcilia cobranças pendentes com os gateways de pagamento |
 | `retomarInscricoesPagas` | `EVERY_10_MINUTES` | inscrição só com pagamento: a intenção paga há mais de 5 min sem virar inscrição nem estorno é concluída de novo (ver `docs/inscricao-so-com-pagamento.md`) |
+| `avisarAlertas` | `EVERY_MINUTE` | manda ao Discord os alertas novos do painel de sessões; fica em `src/logs/alertas-no-discord.service.ts` e não faz nada sem `DISCORD_WEBHOOK_URL` (ver `docs/sessoes.md`) |
 | `purgeExpiredUserTokens` | `EVERY_DAY_AT_3AM` | apaga tokens de redefinição de senha vencidos |
 | `purgarHistoricoDeAcesso` | `EVERY_DAY_AT_4AM` | apaga com mais de 1 ano: sessões acabadas, telas, tentativas de login e registro de atividades (ver `docs/sessoes.md`, Retenção) |
 

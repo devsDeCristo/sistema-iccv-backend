@@ -11,7 +11,7 @@ import { ChurchStatus, LoginFailureReason, LoginMethod } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { UserService } from 'src/user/user.service';
-import { ADMIN_AREA_ROLES } from './roles';
+import { ADMIN_AREA_ROLES, isAdminRole, Role, ROLE_LABELS } from './roles';
 import { perfilEfetivo } from './tenant';
 import { eventosDoTesoureiro } from './tesoureiro-do-evento';
 import { eventosDoAdmin } from './admin-do-evento';
@@ -27,6 +27,8 @@ import { modulosDa } from 'src/planos/modulos';
 import { contaBloqueadaNaSessao, contaBloqueadaNoLogin } from './bloqueio';
 import { abrirSessao } from './sessoes';
 import { avisarMonitor } from './presenca';
+import { avisarDiscord, limpo } from 'src/common/discord';
+import { navegadorDe } from 'src/logs/alertas-de-sessao';
 
 /** De onde veio a tentativa. O controller extrai da requisição. */
 export type ContextoDeLogin = {
@@ -46,6 +48,10 @@ function tempoAte(data: Date): string {
   const minutos = Math.ceil(segundos / 60);
   return `${minutos} ${minutos === 1 ? 'minuto' : 'minutos'}`;
 }
+
+/** IP e navegador, na linha de baixo dos avisos do Discord */
+const deOnde = (contexto?: ContextoDeLogin) =>
+  `IP \`${contexto?.ip ?? '?'}\`, ${navegadorDe(contexto?.userAgent)}`;
 
 /** O bloqueio por tempo. Depois dele, toda tentativa pede captcha */
 function loginBloqueado(ate: Date, mensagem: string) {
@@ -276,10 +282,17 @@ export class AuthService {
 
     if (depois.exigeRedefinicao) {
       await this.travarAteRedefinir(user.id);
+      this.avisarBloqueio(user, 'até redefinir a senha', falhas, contexto);
       throw exigeRedefinirSenha();
     }
 
     if (depois.bloqueadoAte) {
+      this.avisarBloqueio(
+        user,
+        `por ${tempoAte(depois.bloqueadoAte)}`,
+        falhas,
+        contexto,
+      );
       throw loginBloqueado(
         depois.bloqueadoAte,
         `Você errou a senha ${
@@ -294,6 +307,43 @@ export class AuthService {
       message: 'Credenciais inválidas',
       captchaRequired: depois.exigeCaptcha,
     });
+  }
+
+  /** Sem `await` em quem chama: a resposta do login não espera o Discord */
+  private avisarBloqueio(
+    user: Parameters<typeof perfilEfetivo>[0] & { fullName: string },
+    prazo: string,
+    falhas: Date[],
+    contexto?: ContextoDeLogin,
+  ) {
+    void avisarDiscord(
+      `🔒 Login bloqueado ${prazo}: **${limpo(user.fullName)}** (${
+        ROLE_LABELS[perfilEfetivo(user)]
+      }) errou a senha ${falhas.length} vezes\n${deOnde(contexto)}`,
+    );
+  }
+
+  /** Dev, super admin e admin de igreja entrando: aviso no Discord */
+  private avisarEntradaDeAdmin(
+    user: any,
+    method: LoginMethod,
+    contexto?: ContextoDeLogin,
+  ) {
+    if (!isAdminRole(user.role)) return;
+    const igrejas =
+      user.role === Role.ADMIN
+        ? user.churchRoles
+            .filter((v) => v.role === Role.ADMIN)
+            .map((v) => limpo(v.church.name))
+            .join(', ')
+        : '';
+    void avisarDiscord(
+      `🔑 **${ROLE_LABELS[user.role]}** entrou no sistema: **${limpo(
+        user.fullName,
+      )}**${igrejas && ` — ${igrejas}`}\n${
+        method === LoginMethod.GOOGLE ? 'Pelo Google' : 'Com senha'
+      }, ${deOnde(contexto)}`,
+    );
   }
 
   /** 9ª senha errada: só sai com a senha redefinida ou a liberação */
@@ -376,6 +426,7 @@ export class AuthService {
           this.logger.warn(`Tentativa sem sessão ligada: ${erro?.message}`),
         );
     }
+    this.avisarEntradaDeAdmin(user, method, contexto);
     const payload = {
       sub: user.id,
       username: user.fullName,

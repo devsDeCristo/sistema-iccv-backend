@@ -231,6 +231,31 @@ describe('AuthService — freio de senha errada', () => {
     expect(user.id).toBe('u1');
   });
 
+  it('Discord: avisa na falha que bloqueia e na que trava, não nas outras', async () => {
+    process.env.DISCORD_WEBHOOK_URL = 'https://discord.invalid/x';
+    const enviadas: string[] = [];
+    const chamada = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(async (_url, init: any) => {
+        enviadas.push(JSON.parse(init.body).content);
+        return { ok: true } as any;
+      });
+    for (const anteriores of [0, 1, 2, 3, 8]) {
+      await erroDe(
+        logar(Role.USER, [], {
+          falhas: falhasAte(anteriores, 60),
+          senhaDigitada: 'chute',
+          contexto: { captchaFalhou: true },
+        }),
+      );
+    }
+    chamada.mockRestore();
+    delete process.env.DISCORD_WEBHOOK_URL;
+    expect(enviadas).toHaveLength(2);
+    expect(enviadas[0]).toContain('bloqueado por 30 segundos');
+    expect(enviadas[1]).toContain('até redefinir a senha');
+  });
+
   describe('captcha a partir da 3ª', () => {
     const segredo = process.env.TURNSTILE_SECRET_KEY;
     beforeAll(() => (process.env.TURNSTILE_SECRET_KEY = 'chave'));

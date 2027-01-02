@@ -20,7 +20,9 @@ import {
   SUPER_ADMIN_ROLES,
   isAdminRole,
   isDevRole,
+  ROLE_LABELS,
 } from 'src/auth/roles';
+import { avisarDiscord, limpo } from 'src/common/discord';
 import { JwtService } from '@nestjs/jwt';
 import {
   perfilEfetivo,
@@ -1109,7 +1111,10 @@ export class UserService {
    * A recusa não diz por quê — o motivo contaria o perfil da pessoa.
    */
   async bloquear(alvoId: string, reason: string, requesterId: string) {
-    await this.assertPodeBloquear(alvoId, requesterId);
+    const { quemPede, alvo } = await this.assertPodeBloquear(
+      alvoId,
+      requesterId,
+    );
 
     await this.prisma.userBlock.upsert({
       where: { userId: alvoId },
@@ -1123,6 +1128,13 @@ export class UserService {
       { userId: alvoId },
       SessionEndReason.BLOCKED,
       requesterId,
+    );
+
+    // sem o motivo: ele é interno, só o super admin vê
+    void avisarDiscord(
+      `⛔ Conta bloqueada: **${limpo(alvo.fullName)}** (${
+        ROLE_LABELS[alvo.role] ?? 'Usuário'
+      }), por ${limpo(quemPede.fullName)}`,
     );
 
     return { message: 'Conta bloqueada' };
@@ -1223,7 +1235,7 @@ export class UserService {
       [requesterId, alvoId].map((id) =>
         this.prisma.user.findUnique({
           where: { id },
-          select: { id: true, role: true },
+          select: { id: true, role: true, fullName: true },
         }),
       ),
     );
@@ -1232,6 +1244,7 @@ export class UserService {
     if (!quemPede || !podeBloquear(quemPede, alvo)) {
       throw new ForbiddenException('Não é possível bloquear esta pessoa');
     }
+    return { quemPede, alvo };
   }
 
   /**

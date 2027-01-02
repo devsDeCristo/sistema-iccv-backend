@@ -321,7 +321,7 @@ export class SessoesService {
       usuarios,
       alertas: alertas.map((a) => {
         const u = a.userId ? conhecidos.get(a.userId) : null;
-        return { ...a, user: u ? pessoa(u) : null };
+        return { ...a, user: u ? { ...pessoa(u), role: u.role } : null };
       }),
     };
   }
@@ -395,6 +395,7 @@ export class SessoesService {
         tipo: 'ip_varias_contas',
         titulo: 'Um IP errando a senha de várias contas',
         detalhe: `${v.ip} errou a senha de ${v.contas} contas (${v.falhas} tentativas) em 24h.`,
+        alvo: v.ip,
       });
     }
     for (const v of varreduras) {
@@ -403,6 +404,7 @@ export class SessoesService {
         tipo: 'varredura_cpf',
         titulo: 'Varredura de CPF',
         detalhe: `${v.ip} tentou ${v._count._all} documentos sem cadastro em 24h.`,
+        alvo: v.ip!,
       });
     }
     for (const [userId, { ate, exigeRedefinicao }] of travados) {
@@ -434,6 +436,7 @@ export class SessoesService {
         detalhe: `${f._count._all} escrita(s) em 24h por ${
           f.operation ?? 'rota desconhecida'
         } sem ninguém logado. Rota sem proteção sendo usada de fora, ou erro: veja em Atividades.`,
+        alvo: f.operation ?? undefined,
       });
     }
     for (const b of bloqueadas) {
