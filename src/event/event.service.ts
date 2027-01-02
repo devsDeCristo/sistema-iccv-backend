@@ -70,8 +70,6 @@ import { normalizarMostrarQuadrante } from './event-quadrante';
 import {
   SELECT_TENANT,
   perfilEfetivo,
-  userChurchScope,
-  pessoasDasIgrejas,
   assertChurchAccess,
   churchIdsComPerfil,
   isSuperAdmin,
@@ -2917,13 +2915,9 @@ export class EventService {
    */
   /**
    * Inscrever (ou comprar, anexar termo) em nome de outra pessoa é trabalho de
-   * painel, e só para quem já está no cadastro da igreja de quem pede — o
-   * mesmo recorte da lista de usuários, de onde a tela tira a pessoa.
-   *
-   * Sem essa segunda condição, o admin da igreja A inscrevia qualquer pessoa
-   * pelo id num evento da A e, com isso, a trazia para o próprio escopo: daí
-   * lia o cadastro completo dela. Foi metade do caminho da tomada de conta
-   * corrigida em 09/10/2026 (ver `docs/usuarios.md`).
+   * painel: o admin deste evento ou quem administra a igreja dele. Vale para
+   * qualquer pessoa do sistema, de qualquer igreja — quem limita é a busca da
+   * tela, que pede o CPF completo ou pelo menos dois nomes.
    */
   private async assertPodeInscrever(
     requesterId: string,
@@ -2931,45 +2925,17 @@ export class EventService {
     eventId: string,
   ) {
     if (requesterId === userId) return;
+    if (await adminDoEvento(this.prisma, requesterId, eventId)) return;
 
     const requester = await this.prisma.user.findUnique({
       where: { id: requesterId },
       select: SELECT_TENANT,
     });
 
-    // o admin deste evento inscreve quem está no cadastro da igreja dele
-    const doAdmin = (await adminDoEvento(this.prisma, requesterId, eventId))
-      ? await this.prisma.event.findUnique({
-          where: { id: eventId },
-          select: { churchId: true },
-        })
-      : null;
-
     // o perfil efetivo, e não o gravado (que pode estar atrasado)
-    if (
-      !doAdmin &&
-      !ADMIN_AREA_ROLES.includes(perfilEfetivo(requester) as Role)
-    ) {
+    if (!ADMIN_AREA_ROLES.includes(perfilEfetivo(requester) as Role)) {
       throw new ForbiddenException(
         'Você só pode inscrever a si mesmo neste evento',
-      );
-    }
-
-    if (isSuperAdmin(requester)) return;
-
-    const noCadastro = await this.prisma.user.findFirst({
-      where: {
-        id: userId,
-        ...(doAdmin
-          ? pessoasDasIgrejas([doAdmin.churchId])
-          : userChurchScope(requester)),
-      },
-      select: { id: true },
-    });
-
-    if (!noCadastro) {
-      throw new ForbiddenException(
-        'Esta pessoa não está no cadastro da sua igreja',
       );
     }
   }

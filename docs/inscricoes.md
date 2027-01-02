@@ -281,18 +281,17 @@ Arquivo: `src/event/event.service.ts` (`sendEmailConfirmation`,
 
 Vale para inscrever, comprar na loja e anexar termo por outra pessoa
 (`POST :idEvent/users/:idUser`, `…/products`, `…/guardian-term`). Para fazer
-isso é preciso:
+isso é preciso ser admin deste evento ou ter perfil de painel efetivo
+(`ADMIN_AREA_ROLES`, o perfil calculado dos vínculos que valem, e não o
+gravado) na igreja do evento, o que o `EventTenantGuard` confere.
 
-- ter perfil de painel efetivo (`ADMIN_AREA_ROLES`, o perfil calculado dos
-  vínculos que valem, e não o gravado);
-- a pessoa já estar no cadastro da igreja de quem pede (`userChurchScope`), o
-  mesmo recorte da lista de usuários de onde a tela "adicionar pessoa" tira
-  quem inscrever. Super admin e dev inscrevem qualquer pessoa.
-
-**Por quê (09/10/2026):** antes bastava o perfil de quem pedia. O admin da
-igreja A inscrevia qualquer pessoa pelo id num evento da A e, com isso, a
-trazia para o próprio escopo, onde lia o cadastro completo. Foi metade do
-caminho da tomada de conta descrita em `docs/usuarios.md`.
+**A pessoa inscrita pode ser qualquer uma do sistema, de qualquer igreja**
+(02/01/2027). O que limita é a busca da tela: CPF completo ou pelo menos dois
+nomes. De 09/10/2026 até aqui o servidor exigia também que ela já estivesse no
+cadastro da igreja, e recusava gente que a própria busca oferecia. Inscrita, a
+pessoa passa a ser alcançada pela igreja (`userChurchScope`); a tomada de conta
+que motivou aquela exigência é barrada na edição: e-mail e CPF de outra pessoa
+só o super admin troca (ver `docs/usuarios.md`).
 
 ## Lista de inscritos sem dado a mais (30/11/2026)
 
