@@ -71,7 +71,7 @@ const codigoExterno = (contaId: string, codigo: string) =>
   `ofx:${contaId}:${codigo}`;
 
 /** Um lançamento que vai entrar, para a pessoa conferir antes */
-interface LancamentoNovo {
+export interface LancamentoNovo {
   dia: string | null;
   descricao: string;
   tipo: FinancialEntryType;
