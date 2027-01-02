@@ -1,4 +1,9 @@
-import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  PartialType,
+  PickType,
+} from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -32,7 +37,7 @@ import {
 /** Dia sem hora, como o campo de data manda: "2026-10-03" */
 const DIA = /^\d{4}-\d{2}-\d{2}$/;
 const MENSAGEM_DIA = 'Data no formato AAAA-MM-DD';
-/** uuid, ou o md5 das que a migration criou a partir das antigas */
+/** uuid, ou o md5 das categorias e dos grupos que as migrations criaram */
 const ID_DE_CATEGORIA = /^[0-9a-f-]{32,36}$/;
 const HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -227,11 +232,17 @@ export class CriarCategoriaDto {
   @MaxLength(200)
   description?: string | null;
 
-  @ApiPropertyOptional({ nullable: true, example: 'Despesas gerais' })
-  @ValidateIf(textoOpcional('group'))
-  @IsString()
-  @MaxLength(80)
-  group?: string | null;
+  /** O grupo, do mesmo tipo; nulo tira */
+  @ApiPropertyOptional({ nullable: true })
+  @ValidateIf(textoOpcional('groupId'))
+  @Matches(ID_DE_CATEGORIA, { message: 'Grupo inválido' })
+  groupId?: string | null;
+
+  /** Só nas de entrada: a despesa que ela diminui no relatório. `null` tira */
+  @ApiPropertyOptional({ nullable: true })
+  @ValidateIf(textoOpcional('deductsFromId'))
+  @Matches(ID_DE_CATEGORIA, { message: 'Despesa inválida' })
+  deductsFromId?: string | null;
 
   /** A linha do relatório em que soma; vazia, é o próprio nome */
   @ApiPropertyOptional({ nullable: true })
@@ -250,11 +261,6 @@ export class CriarCategoriaDto {
   @IsBoolean()
   inTotals?: boolean;
 
-  @ApiPropertyOptional({ description: 'É dinheiro da administração' })
-  @IsOptional()
-  @IsBoolean()
-  administrative?: boolean;
-
   @ApiPropertyOptional({ description: 'Entra na base do repasse' })
   @IsOptional()
   @IsBoolean()
@@ -268,6 +274,25 @@ export class AtualizarCategoriaDto extends PartialType(CriarCategoriaDto) {
   active?: boolean;
 }
 
+export class CriarGrupoDto extends PickType(CriarCategoriaDto, [
+  'type',
+  'description',
+] as const) {
+  @ApiProperty({ example: 'Despesas gerais' })
+  @IsString()
+  @Matches(/\S/, { message: 'Dê um nome ao grupo' })
+  @MaxLength(120)
+  name: string;
+}
+
+export class AtualizarGrupoDto extends PartialType(CriarGrupoDto) {
+  @ApiPropertyOptional({ description: 'Desligado some das escolhas' })
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+}
+
+/** O CSV de categorias ou o de grupos */
 export class ImportarCategoriasDto {
   /** O texto do CSV: colunas "nome" e "tipo", e as opcionais */
   @ApiProperty()

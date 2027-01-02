@@ -1,5 +1,6 @@
+import { Role } from 'src/auth/roles';
 import { bancoDe, categoriaValida, periodoDe, separarIds } from './tesourarias';
-import { resumir } from './tesourarias.service';
+import { TesourariasService, resumir } from './tesourarias.service';
 
 describe('tesourarias de evento e de congregação', () => {
   it('o período como a tela mostra', () => {
@@ -50,4 +51,33 @@ describe('tesourarias de evento e de congregação', () => {
       ]),
     ).toEqual({ entradas: 0.3, saidas: 0.05, saldo: 0.25 });
   });
+});
+
+describe('de que conta a tesouraria de evento distribui', () => {
+  const naoAlocados = (porArquivo: boolean) => {
+    const prisma: any = {
+      pluggyIntegration: { findUnique: async () => null },
+      financialEntry: {
+        findFirst: async ({ where }: any) =>
+          porArquivo && where.account === 'EVENTS' ? { id: 'x' } : null,
+        findMany: async () => [],
+      },
+    };
+    return new TesourariasService(prisma).naoAlocados('igreja', 'EVENT', {
+      userId: 'u',
+      churchRoles: [{ churchId: 'igreja', role: Role.TESOURARIA }],
+    });
+  };
+
+  it('sem Pluggy, o extrato por arquivo da conta de Eventos aparece', async () =>
+    expect(await naoAlocados(true)).toMatchObject({
+      conta: 'EVENTOS',
+      temBancoProprio: true,
+    }));
+
+  it('sem banco nem extrato dela, é a conta única', async () =>
+    expect(await naoAlocados(false)).toMatchObject({
+      conta: 'ADMINISTRATIVA',
+      temBancoProprio: false,
+    }));
 });

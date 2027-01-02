@@ -167,7 +167,6 @@ function numeros(
 
 function resumo(r: Relatorio) {
   const antes = r.anterior;
-  const { transferencias, naoAdministrativas: alheio } = r.foraDoResultado;
   const notas = [
     r.aClassificar.quantidade &&
       `${r.aClassificar.quantidade} ${
@@ -179,14 +178,19 @@ function resumo(r: Relatorio) {
       )} de entradas e ${reais(
         r.aClassificar.saidas,
       )} de saídas. Estão nos totais, na linha “${A_CLASSIFICAR}”.`,
-    (transferencias.entradas || transferencias.saidas) &&
-      `Transferências entre contas não são receita nem despesa: ${reais(
-        transferencias.entradas,
-      )} de entrada e ${reais(transferencias.saidas)} de saída ficaram fora.`,
-    (alheio.entradas || alheio.saidas) &&
-      `Valores não administrativos, à parte: ${reais(
-        alheio.entradas,
-      )} recebidos e ${reais(alheio.saidas)} pagos.`,
+    r.descontos.length &&
+      `${reais(
+        r.descontos.reduce((t, d) => t + Math.round(d.valor * 100), 0) / 100,
+      )} de ofertas destinadas já estão descontados das despesas que elas pagam, e por isso não aparecem nas receitas.`,
+    r.foraDoResultado.length &&
+      `Fora dos totais, por não serem receita nem despesa: ${r.foraDoResultado
+        .map(
+          (f) =>
+            `${escapeHtml(f.grupo)} (${reais(f.entradas)} de entrada e ${reais(
+              f.saidas,
+            )} de saída)`,
+        )
+        .join('; ')}.`,
   ].filter((n): n is string => !!n);
   return `${numeros(r.totais, (campo) =>
     antes
@@ -212,7 +216,7 @@ function tabelas(
     return [pagina(titulo, r.titulo, '<p>Nada no período.</p>', rodape)];
   }
   const variosMeses = r.meses.length > 1;
-  const maior = Math.max(...linhas.map((l) => l.total));
+  const maior = Math.max(1, ...linhas.map((l) => l.total));
   const cabecalho = `<tr><th>Categoria</th>${
     variosMeses
       ? r.meses.map((m) => `<th>${mesCurto(m)}</th>`).join('')
@@ -225,7 +229,8 @@ function tabelas(
     variosMeses
       ? l.porMes.map((v) => `<td>${curto(v)}</td>`).join('')
       : `<td class="barra"><i style="width:${
-          (l.total / maior) * 100
+          // a oferta pode passar da despesa que ela paga
+          (Math.max(0, l.total) / maior) * 100
         }%"></i></td>`
   }<td>${
     variosMeses && r.meses.length > 6 ? curto(l.total) : reais(l.total)
@@ -306,7 +311,7 @@ function colunas(r: Relatorio) {
     ...r.evolucao.flatMap((e) => [e.receitas, e.despesas]),
   );
   const coluna = (x: number, v: number, cor: string, opaco: boolean) => {
-    const h = (v / maior) * altura;
+    const h = (Math.max(0, v) / maior) * altura;
     const y = base - h;
     const raio = Math.min(4, h);
     return `<path d="M${x} ${base}V${y + raio}Q${x} ${y} ${x + raio} ${y}H${

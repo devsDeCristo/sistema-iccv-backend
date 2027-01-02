@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import {
   EventTreasurerKind,
+  FinancialEntrySource,
   FinancialEntryType,
   PaymentReceived,
   PaymentStatus,
@@ -771,7 +772,8 @@ export class TesourariasService {
 
   /**
    * A conta de onde a tesouraria distribui: a do tipo dela, com os bancos
-   * divididos e algum banco nela; senão a Administrativa (a conta única).
+   * divididos e algum banco nela, ou com extrato importado por arquivo para
+   * ela; senão a Administrativa (a conta única).
    */
   private async contaDa(churchId: string, kind: TreasuryKind) {
     const integracao = await this.prisma.pluggyIntegration.findUnique({
@@ -784,7 +786,19 @@ export class TesourariasService {
       integracao.itemIds.some(
         (itemId) => contaDoBanco(integracao, itemId) === propria,
       );
-    return temBanco
+    // a conta do Cora não passa pela Pluggy: sem olhar os movimentos, o que
+    // entrou por arquivo nesta conta não aparecia em tesouraria nenhuma
+    const temMovimento =
+      temBanco ||
+      !!(await this.prisma.financialEntry.findFirst({
+        where: {
+          churchId,
+          account: propria,
+          source: FinancialEntrySource.BANK_FILE,
+        },
+        select: { id: true },
+      }));
+    return temMovimento
       ? { account: propria, propria: true }
       : { account: TreasuryAccount.ADMINISTRATIVE, propria: false };
   }

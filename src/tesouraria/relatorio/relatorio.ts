@@ -1,8 +1,5 @@
-import {
-  FinancialCategory,
-  FinancialEntryType,
-  TreasuryCategory,
-} from '@prisma/client';
+import { FinancialCategory, FinancialEntryType } from '@prisma/client';
+import { CategoriaComGrupo } from '../categorias.service';
 
 /** O que o relatório precisa de cada lançamento */
 export interface LancamentoDoRelatorio {
@@ -64,10 +61,9 @@ export interface Relatorio {
   })[];
   acumulado: Totais | null;
   /** passa pela conta e não é receita nem despesa */
-  foraDoResultado: {
-    transferencias: { entradas: number; saidas: number };
-    naoAdministrativas: { entradas: number; saidas: number };
-  };
+  foraDoResultado: { grupo: string; entradas: number; saidas: number }[];
+  /** ofertas destinadas que já diminuíram a despesa, e não estão nas receitas */
+  descontos: { nome: string; despesa: string; valor: number }[];
   /** dentro dos totais, mas ainda sem categoria confirmada */
   aClassificar: { entradas: number; saidas: number; quantidade: number };
   contas: {
@@ -148,7 +144,7 @@ export function montarRelatorio(dados: {
   de: number;
   ate: number;
   comResumo: boolean;
-  categorias: TreasuryCategory[];
+  categorias: CategoriaComGrupo[];
   /** do período, do anterior e, com resumo, do ano até o fim do período */
   lancamentos: LancamentoDoRelatorio[];
   contas: ContaDoRelatorio[];
@@ -160,26 +156,46 @@ export function montarRelatorio(dados: {
       ? porId.get(l.categoryId)
       : dados.categorias.find((c) => c.system && c.system === l.category);
 
+  // as categorias da mesma linha somam juntas mesmo em grupos diferentes: a
+  // linha fica no grupo da categoria com o nome dela, ou no da primeira
+  const linhaDe = (c: CategoriaComGrupo) => c.reportLine ?? c.name;
+  const grupoDaLinha = new Map<string, string>();
+  for (const c of dados.categorias) {
+    if (!c.inTotals) continue;
+    const chave = `${c.type}|${linhaDe(c)}`;
+    if (!grupoDaLinha.has(chave) || c.name === linhaDe(c)) {
+      grupoDaLinha.set(chave, c.group?.name ?? SEM_GRUPO);
+    }
+  }
+
   const classificar = (l: LancamentoDoRelatorio) => {
-    const categoria = l.needsConfirmation ? undefined : categoriaDe(l);
-    if (!categoria) {
+    const propria = l.needsConfirmation ? undefined : categoriaDe(l);
+    // a oferta destinada entra na linha da despesa que ela paga, diminuindo
+    const despesa = propria?.deductsFromId
+      ? porId.get(propria.deductsFromId)
+      : undefined;
+    const categoria = despesa ?? propria;
+    if (!propria || !categoria) {
       return {
         onde: 'resultado' as const,
         grupo: 'Sem categoria',
         nome: A_CLASSIFICAR,
       };
     }
-    if (!categoria.administrative) {
-      return { onde: 'naoAdministrativas' as const, categoria };
-    }
-    if (!categoria.inTotals) {
-      return { onde: 'transferencias' as const, categoria };
+    if (!propria.inTotals || !categoria.inTotals) {
+      return {
+        onde: 'fora' as const,
+        grupo: propria.group?.name ?? SEM_GRUPO,
+      };
     }
     return {
       onde: 'resultado' as const,
-      grupo: categoria.group ?? SEM_GRUPO,
-      nome: categoria.reportLine ?? categoria.name,
+      grupo:
+        grupoDaLinha.get(`${categoria.type}|${linhaDe(categoria)}`) ??
+        SEM_GRUPO,
+      nome: linhaDe(categoria),
       categoria,
+      desconto: despesa && propria.name,
     };
   };
 
@@ -192,10 +208,11 @@ export function montarRelatorio(dados: {
     INCOME: new Map<string, { grupo: string; nome: string; v: number[] }>(),
     EXPENSE: new Map<string, { grupo: string; nome: string; v: number[] }>(),
   };
-  const fora = {
-    transferencias: { entradas: 0, saidas: 0 },
-    naoAdministrativas: { entradas: 0, saidas: 0 },
-  };
+  const fora = new Map<string, { entradas: number; saidas: number }>();
+  const descontos = new Map<
+    string,
+    { nome: string; despesa: string; valor: number }
+  >();
   const aClassificar = { entradas: 0, saidas: 0, quantidade: 0 };
   const noAnterior = { INCOME: 0, EXPENSE: 0, quantos: 0 };
   const primeiroDaEvolucao = comResumo ? 1 : de;
@@ -216,36 +233,51 @@ export function montarRelatorio(dados: {
     const noPeriodo = l.dia >= inicio && l.dia <= fim;
 
     if (classe.onde !== 'resultado') {
-      if (noPeriodo) fora[classe.onde][lado] += l.centavos;
+      if (noPeriodo) {
+        const doGrupo = fora.get(classe.grupo) ?? { entradas: 0, saidas: 0 };
+        doGrupo[lado] += l.centavos;
+        fora.set(classe.grupo, doGrupo);
+      }
       continue;
     }
+    const type = classe.desconto ? FinancialEntryType.EXPENSE : l.type;
+    const centavos = classe.desconto ? -l.centavos : l.centavos;
     if (l.dia >= antes.de && l.dia <= antes.ate) {
-      noAnterior[l.type] += l.centavos;
+      noAnterior[type] += centavos;
       noAnterior.quantos++;
     }
     const mes = Number(l.dia.slice(5, 7));
     if (l.dia.startsWith(`${ano}-`)) {
       const ponto = evolucao.find((e) => e.mes === mes);
       if (ponto) {
-        ponto[l.type] += l.centavos;
+        ponto[type] += centavos;
         const sistema = classe.categoria?.system;
         if (sistema === FinancialCategory.TITHE) ponto.dizimos += l.centavos;
         if (sistema === FinancialCategory.OFFERING) ponto.ofertas += l.centavos;
       }
     }
     if (!noPeriodo) continue;
+    if (classe.desconto) {
+      const desconto = descontos.get(classe.desconto) ?? {
+        nome: classe.desconto,
+        despesa: classe.nome,
+        valor: 0,
+      };
+      desconto.valor += l.centavos;
+      descontos.set(classe.desconto, desconto);
+    }
     if (classe.nome === A_CLASSIFICAR) {
       aClassificar[lado] += l.centavos;
       aClassificar.quantidade++;
     }
     const chave = `${classe.grupo}|${classe.nome}`;
-    const linha = linhas[l.type].get(chave) ?? {
+    const linha = linhas[type].get(chave) ?? {
       grupo: classe.grupo,
       nome: classe.nome,
       v: meses.map(() => 0),
     };
-    linha.v[mes - de] += l.centavos;
-    linhas[l.type].set(chave, linha);
+    linha.v[mes - de] += centavos;
+    linhas[type].set(chave, linha);
   }
 
   const soma = (v: number[]) => v.reduce((a, b) => a + b, 0);
@@ -314,10 +346,12 @@ export function montarRelatorio(dados: {
           soma(evolucao.map((e) => e.EXPENSE)),
         )
       : null,
-    foraDoResultado: {
-      transferencias: emReaisOsDois(fora.transferencias),
-      naoAdministrativas: emReaisOsDois(fora.naoAdministrativas),
-    },
+    foraDoResultado: [...fora]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([grupo, v]) => ({ grupo, ...emReaisOsDois(v) })),
+    descontos: [...descontos.values()]
+      .sort((a, b) => b.valor - a.valor)
+      .map((d) => ({ ...d, valor: emReais(d.valor) })),
     aClassificar: {
       ...emReaisOsDois(aClassificar),
       quantidade: aClassificar.quantidade,

@@ -28,12 +28,14 @@ import { ConciliacaoService } from './conciliacao.service';
 import { PlanilhaService } from './planilha.service';
 import { ContasService } from './contas.service';
 import { CategoriasService } from './categorias.service';
+import { GruposService } from './grupos.service';
 import { CaixaService } from './caixa.service';
 import { RelatorioService } from './relatorio/relatorio.service';
 import { ExtratoService } from './extrato/extrato.service';
 import {
   AtualizarCategoriaDto,
   AtualizarContaDto,
+  AtualizarGrupoDto,
   CaixaQuery,
   CategorizarDto,
   ConfirmarDizimosDto,
@@ -41,6 +43,7 @@ import {
   ContagemDto,
   CriarCategoriaDto,
   CriarContaDto,
+  CriarGrupoDto,
   ImportarCategoriasDto,
   RelatorioQuery,
   ExtratosDto,
@@ -82,6 +85,7 @@ export class TesourariaController {
     private readonly contas: ContasService,
     private readonly extrato: ExtratoService,
     private readonly categorias: CategoriasService,
+    private readonly grupos: GruposService,
     private readonly caixa: CaixaService,
     private readonly relatorio: RelatorioService,
   ) {}
@@ -225,6 +229,72 @@ export class TesourariaController {
     @Param('id') id: string,
   ) {
     await this.categorias.remover(churchId, id);
+  }
+
+  // ---- grupos de categorias ---------------------------------------------------
+
+  @ApiOperation({ summary: 'Os grupos, e quantas categorias cada um tem' })
+  @Get('grupos')
+  listarGrupos(@Param('churchId') churchId: string) {
+    return this.grupos.listar(churchId);
+  }
+
+  @ApiOperation({ summary: 'Cadastra um grupo de categorias' })
+  @Post('grupos')
+  criarGrupo(
+    @Param('churchId') churchId: string,
+    @Body() dto: CriarGrupoDto,
+    @Req() req: any,
+  ) {
+    return this.grupos.criar(churchId, dto, req.user?.userId);
+  }
+
+  @ApiOperation({
+    summary: 'CSV de grupos: o que entraria e o que mudaria',
+    description: 'Não grava nada.',
+  })
+  @Post('grupos/importar/previa')
+  @HttpCode(200)
+  previaDosGrupos(
+    @Param('churchId') churchId: string,
+    @Body() dto: ImportarCategoriasDto,
+  ) {
+    return this.grupos.importar(churchId, dto.conteudo, false);
+  }
+
+  @ApiOperation({
+    summary: 'Importa o CSV de grupos',
+    description: 'Cria os novos e atualiza os que já existem. Não apaga.',
+  })
+  @Post('grupos/importar')
+  @HttpCode(200)
+  importarGrupos(
+    @Param('churchId') churchId: string,
+    @Body() dto: ImportarCategoriasDto,
+    @Req() req: any,
+  ) {
+    return this.grupos.importar(churchId, dto.conteudo, true, req.user?.userId);
+  }
+
+  @ApiOperation({ summary: 'Edita ou desliga um grupo' })
+  @Patch('grupos/:id')
+  atualizarGrupo(
+    @Param('churchId') churchId: string,
+    @Param('id') id: string,
+    @Body() dto: AtualizarGrupoDto,
+    @Req() req: any,
+  ) {
+    return this.grupos.atualizar(churchId, id, dto, req.user?.userId);
+  }
+
+  @ApiOperation({ summary: 'Apaga um grupo sem categorias' })
+  @Delete('grupos/:id')
+  @HttpCode(204)
+  async removerGrupo(
+    @Param('churchId') churchId: string,
+    @Param('id') id: string,
+  ) {
+    await this.grupos.remover(churchId, id);
   }
 
   // ---- caixa ------------------------------------------------------------------

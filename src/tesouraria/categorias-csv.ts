@@ -31,8 +31,9 @@ export interface CategoriaDoCsv {
   color?: string;
   active?: boolean;
   inTotals?: boolean;
-  administrative?: boolean;
   inRemittanceBase?: boolean;
+  /** o nome da despesa */
+  deductsFrom?: string;
 }
 
 /** Os títulos aceitos em cada coluna, já normalizados e sem "_" */
@@ -45,8 +46,10 @@ const COLUNAS = {
   color: ['cor'],
   active: ['ativa', 'ativo'],
   inTotals: ['entra no balanco', 'conta nos totais', 'entra no relatorio'],
+  // o nome antigo de "conta nos totais"
   administrative: ['administrativa'],
-  inRemittanceBase: ['entra na base do caeb', 'entra na base do repasse'],
+  inRemittanceBase: ['entra na base do repasse', 'entra na base do caeb'],
+  deductsFrom: ['desconta de', 'desconta da despesa'],
 } as const;
 type Campo = keyof typeof COLUNAS;
 
@@ -83,7 +86,7 @@ export function lerCsvDeCategorias(conteudo: string) {
     );
   }
   if (linhas.length > LIMITE) {
-    throw new ArquivoInvalido(`São no máximo ${LIMITE} categorias por arquivo`);
+    throw new ArquivoInvalido(`São no máximo ${LIMITE} linhas por arquivo`);
   }
 
   const categorias: CategoriaDoCsv[] = [];
@@ -123,20 +126,37 @@ export function lerCsvDeCategorias(conteudo: string) {
       ...(valor('description')
         ? { description: valor('description').slice(0, 200) }
         : {}),
-      ...(valor('group') ? { group: valor('group').slice(0, 80) } : {}),
+      ...(valor('group') ? { group: valor('group').slice(0, 120) } : {}),
       ...(valor('reportLine')
         ? { reportLine: valor('reportLine').slice(0, 120) }
         : {}),
       ...(color ? { color: color.toUpperCase() } : {}),
+      ...(valor('deductsFrom') ? { deductsFrom: valor('deductsFrom') } : {}),
       ...semVazios({
         active: simOuNao('active'),
-        inTotals: simOuNao('inTotals'),
-        administrative: simOuNao('administrative'),
+        // com as duas colunas no arquivo, um "não" em qualquer uma vale
+        inTotals:
+          simOuNao('administrative') === false
+            ? false
+            : simOuNao('inTotals') ?? simOuNao('administrative'),
         inRemittanceBase: simOuNao('inRemittanceBase'),
       }),
     });
   });
   return { categorias, problemas };
+}
+
+/** O CSV de grupos é o mesmo formato, só com nome, tipo, descrição e ativo */
+export function lerCsvDeGrupos(conteudo: string) {
+  const { categorias, problemas } = lerCsvDeCategorias(conteudo);
+  return {
+    grupos: categorias.map(({ type, name, description, active }) => ({
+      type,
+      name,
+      ...semVazios({ description, active }),
+    })),
+    problemas,
+  };
 }
 
 const semVazios = <T extends object>(objeto: T): Partial<T> =>

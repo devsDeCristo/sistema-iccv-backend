@@ -12,22 +12,37 @@ const categoria = (dados: any) => ({
   group: null,
   reportLine: null,
   inTotals: true,
-  administrative: true,
   ...dados,
 });
 const CATEGORIAS: any[] = [
-  categoria({ id: 'd', name: 'Dízimo', system: 'TITHE', group: 'Ordinárias' }),
+  categoria({
+    id: 'd',
+    name: 'Dízimo',
+    system: 'TITHE',
+    group: { name: 'Ordinárias' },
+  }),
   categoria({
     id: 'o',
     name: 'Oferta',
     system: 'OFFERING',
-    group: 'Ordinárias',
+    group: { name: 'Ordinárias' },
   }),
-  categoria({ id: 'luz', name: 'Luz', group: 'Gerais' }),
+  categoria({ id: 'luz', name: 'Luz', group: { name: 'Gerais' } }),
   categoria({ id: 'maes', name: 'Festa das mães', reportLine: 'Festas' }),
   categoria({ id: 'pais', name: 'Festa dos pais', reportLine: 'Festas' }),
-  categoria({ id: 'dep', name: 'Depósito', inTotals: false }),
-  categoria({ id: 'alheio', name: 'Projeto', administrative: false }),
+  categoria({
+    id: 'dep',
+    name: 'Depósito',
+    inTotals: false,
+    group: { name: 'Bancos' },
+  }),
+  categoria({ id: 'alheio', name: 'Projeto', inTotals: false }),
+  categoria({ id: 'pra-luz', name: 'Oferta da luz', deductsFromId: 'luz' }),
+  categoria({
+    id: 'pra-projeto',
+    name: 'Oferta do projeto',
+    deductsFromId: 'alheio',
+  }),
 ];
 const l = (
   dia: string,
@@ -111,6 +126,42 @@ describe('montarRelatorio', () => {
     ]);
   });
 
+  it('a oferta destinada diminui a despesa, e não soma nas receitas', () => {
+    const r = montar(
+      [
+        l('2026-02-01', -5000, 'luz'),
+        l('2026-02-02', 2000, 'pra-luz'),
+        l('2026-03-01', 10000, 'o'),
+        l('2026-03-10', -5000, 'luz'),
+        l('2026-03-11', 1500, 'pra-luz'),
+        l('2026-03-12', 700, 'pra-projeto'),
+        l('2026-04-01', 900, 'pra-luz'),
+      ],
+      { de: 3, ate: 4 },
+    );
+    expect(r.totais).toEqual({ receitas: 100, despesas: 26, resultado: 74 });
+    expect(r.receitas.map((x) => x.nome)).toEqual(['Oferta']);
+    // em abril a oferta passou da despesa: fica negativo, e a soma fecha
+    expect(r.despesas).toMatchObject([
+      { grupo: 'Gerais', nome: 'Luz', porMes: [35, -9], total: 26 },
+    ]);
+    expect(r.descontos).toEqual([
+      { nome: 'Oferta da luz', despesa: 'Luz', valor: 24 },
+    ]);
+    expect(r.anterior).toMatchObject({ receitas: 0, despesas: 30 });
+    expect(r.evolucao.map((e) => [e.receitas, e.despesas])).toEqual([
+      [100, 35],
+      [0, -9],
+    ]);
+    // a despesa dela está fora dos totais: ela também fica
+    expect(r.foraDoResultado).toEqual([
+      { grupo: 'Outras', entradas: 7, saidas: 0 },
+    ]);
+    const html = htmlDoRelatorio(r, 'Igreja');
+    expect(html).toContain('de ofertas destinadas');
+    expect(html).not.toMatch(/width:-|NaN/);
+  });
+
   it('dízimo sem confirmar não aparece como dízimo', () => {
     const r = montar([l('2026-03-01', 1000, 'd', { needsConfirmation: true })]);
     expect(r.receitas).toHaveLength(1);
@@ -119,17 +170,17 @@ describe('montarRelatorio', () => {
     expect(r.evolucao[0]).toMatchObject({ dizimos: 0, outras: 10 });
   });
 
-  it('transferência e dinheiro alheio ficam fora, e aparecem à parte', () => {
+  it('o que não conta nos totais fica fora, e aparece à parte por grupo', () => {
     const r = montar([
       l('2026-03-01', 5000, 'dep'),
       l('2026-03-01', -5000, 'dep'),
       l('2026-03-01', 700, 'alheio'),
     ]);
     expect(r.totais).toEqual({ receitas: 0, despesas: 0, resultado: 0 });
-    expect(r.foraDoResultado).toEqual({
-      transferencias: { entradas: 50, saidas: 50 },
-      naoAdministrativas: { entradas: 7, saidas: 0 },
-    });
+    expect(r.foraDoResultado).toEqual([
+      { grupo: 'Bancos', entradas: 50, saidas: 50 },
+      { grupo: 'Outras', entradas: 7, saidas: 0 },
+    ]);
   });
 
   it('categorias da mesma linha do relatório somam juntas, mês a mês', () => {
@@ -145,6 +196,36 @@ describe('montarRelatorio', () => {
         total: 3,
         percentual: 100,
       },
+    ]);
+  });
+
+  it('a mesma linha soma junta mesmo com as categorias em grupos diferentes', () => {
+    const r = montarRelatorio({
+      ano: 2026,
+      de: 3,
+      ate: 3,
+      comResumo: false,
+      contas: [],
+      categorias: [
+        categoria({
+          id: 'maes',
+          name: 'Festa das mães',
+          reportLine: 'Festas',
+          group: { name: 'Destinadas' },
+        }),
+        categoria({
+          id: 'festas',
+          name: 'Festas',
+          group: { name: 'Administrativas' },
+        }),
+      ],
+      lancamentos: [
+        l('2026-03-10', -100, 'maes'),
+        l('2026-03-11', -200, 'festas'),
+      ],
+    });
+    expect(r.despesas).toMatchObject([
+      { grupo: 'Administrativas', nome: 'Festas', total: 3 },
     ]);
   });
 
@@ -177,7 +258,11 @@ describe('montarRelatorio', () => {
 describe('o PDF', () => {
   it('tem todas as linhas, mesmo em várias páginas, e escapa o nome', () => {
     const categorias = Array.from({ length: 60 }, (_, i) =>
-      categoria({ id: `c${i}`, name: `<Categoria ${i}>`, group: `G${i % 7}` }),
+      categoria({
+        id: `c${i}`,
+        name: `<Categoria ${i}>`,
+        group: { name: `G${i % 7}` },
+      }),
     );
     const html = htmlDoRelatorio(
       montar(

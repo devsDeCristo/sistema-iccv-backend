@@ -8,6 +8,7 @@ import { ConciliacaoService } from './conciliacao.service';
 import { PlanilhaService } from './planilha.service';
 import { ContasService } from './contas.service';
 import { CategoriasService } from './categorias.service';
+import { GruposService } from './grupos.service';
 import { CaixaService } from './caixa.service';
 import { RelatorioService } from './relatorio/relatorio.service';
 import { ExtratoService } from './extrato/extrato.service';
@@ -24,6 +25,7 @@ import { TesourariasService } from './tesourarias.service';
     PlanilhaService,
     ContasService,
     CategoriasService,
+    GruposService,
     CaixaService,
     RelatorioService,
     ExtratoService,

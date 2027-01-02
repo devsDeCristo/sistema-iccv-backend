@@ -57,6 +57,9 @@ O módulo do plano é o de Eventos (`ModuloGuard`). A pessoa se escolhe pela bus
 | `GET categorias` / `POST categorias`                            | As categorias, com quantos lançamentos usam / cadastra                                    |
 | `PATCH categorias/:id` / `DELETE categorias/:id`                | Edita ou desliga / apaga a que ninguém usa                                                |
 | `POST categorias/importar/previa` / `POST categorias/importar`  | `{ conteudo }`: o CSV, sem e com gravação                                                 |
+| `GET grupos` / `POST grupos`                                    | Os grupos, com quantas categorias têm / cadastra                                          |
+| `PATCH grupos/:id` / `DELETE grupos/:id`                        | Edita ou desliga / apaga o que não tem categoria                                          |
+| `POST grupos/importar/previa` / `POST grupos/importar`          | `{ conteudo }`: o CSV de grupos, sem e com gravação                                       |
 | `GET caixa?de&ate&contaId` / `POST caixa/contagens`             | O livro do caixa / guarda uma contagem                                                    |
 | `GET relatorio?ano&de&ate&resumo` / `GET relatorio/pdf`         | Os números / o PDF                                                                        |
 | `GET contas` / `POST contas`                                    | As contas, com saldo e conferência / cadastra                                             |
@@ -126,11 +129,15 @@ Tudo o que o sistema classifica sozinho como dízimo, da Pluggy ou de arquivo, n
 Cada igreja tem as suas. **De fábrica só há Dízimo e Oferta** (`system`), criadas na primeira leitura: o sistema precisa delas para achar o dizimista e somar o ano. Mudam de nome, descrição e cor, e não se apagam nem se desligam.
 
 - **`description`** é a que aparece na coluna "Descrição" dos lançamentos da categoria.
-- **`inTotals` desligado** é transferência entre contas; **`administrative` desligado** é dinheiro que não é da administração. Os dois mexem no saldo da conta e ficam **fora** de entradas, saídas e resultado, à parte no resumo (`foraDoResultado`) e no relatório.
-- **`group`** junta no relatório e na busca; **`reportLine`** faz várias categorias somarem na mesma linha.
+- **`inTotals` ("conta nos totais") desligado** é o que não é receita nem despesa: transferência entre contas, erro de operação, dinheiro que não é da administração. Mexe no saldo da conta e fica **fora** de entradas, saídas e resultado, à parte no resumo (`foraDoResultado`) e, por grupo, no relatório. Antes havia também `administrative`, que dizia a mesma coisa.
+- **`deductsFromId` ("desconta de qual despesa")** é das entradas com destino certo: a oferta da luz, a taxa do jantar. No relatório ela **diminui a linha da despesa** e não soma nas receitas, como na planilha; o resultado é o mesmo. O total do que foi descontado vira nota no PDF, e a lista vai na planilha (`descontos`). Oferta maior que a despesa deixa a linha negativa. Se a despesa não conta nos totais, a oferta dela também não. Dízimo e Oferta não descontam, e a despesa de quem alguém desconta não se apaga. O resumo de **Lançamentos** continua com os valores cheios, então entradas e saídas de lá são maiores que as do relatório.
+- **Grupo** (`TreasuryGroup`, tabela `treasury_groups`): cadastro da igreja, por tipo (entrada ou saída). Um grupo tem muitas categorias; a categoria tem um (`groupId`), do mesmo tipo, ou nenhum. Junta na tela, na busca e no relatório. Com categorias não se apaga (409), desliga-se: some das escolhas, e as categorias continuam nele.
+- **`reportLine`** faz várias categorias somarem na mesma linha, mesmo em grupos diferentes: a linha fica no grupo da categoria que tem o nome dela, ou no da primeira.
+- Dízimo e Oferta sempre contam nos totais.
 - **`inRemittanceBase`** marca a base do repasse percentual. O cálculo do repasse ainda não existe.
 - O tipo não muda; a usada não se apaga (409), desliga-se. Nome repetido é recusado sem olhar acento nem caixa.
-- **CSV** (`categorias-csv.ts`, com teste): só `nome` e `tipo` são obrigatórios; aceita `descricao`, `grupo`, `conta_do_balanco`, `cor`, `ativa`, `entra_no_balanco`, `administrativa`, `entra_na_base_do_caeb`, com vírgula ou ponto e vírgula. Cria as novas, atualiza as que existem só no que o arquivo traz, e não apaga. "Dízimos" e "Ofertas" são as de fábrica.
+- **CSV** (`categorias-csv.ts`, com teste): só `nome` e `tipo` são obrigatórios; aceita `descricao`, `grupo`, `conta_do_balanco`, `cor`, `ativa`, `conta_nos_totais` (ou os nomes antigos `entra_no_balanco` e `administrativa`), `entra_na_base_do_repasse` (ou `entra_na_base_do_caeb`), `desconta_de` (o nome da despesa, do cadastro ou do próprio arquivo), com vírgula ou ponto e vírgula. Cria as novas, atualiza as que existem só no que o arquivo traz, e não apaga. "Dízimos" e "Ofertas" são as de fábrica. O grupo que não existe é criado junto, e a prévia avisa.
+- **CSV de grupos:** `nome`, `tipo`, `descricao` e `ativo`, com as mesmas regras.
 - **Dar categoria a vários:** `POST lancamentos/categorizar` (`{ ids, categoryId }`). Escolher é decidir: o dízimo sugerido deixa de esperar.
 
 Cuidado ao filtrar "todas menos estas": use `menosAsCategorias`. Um `NOT (categoryId = x)` no SQL some com o que tem `categoryId` nulo, que é o dízimo e a oferta.

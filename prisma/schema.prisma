@@ -34,6 +34,7 @@ model Church {
   statementImports   BankStatementImport[]
   /// As categorias de entrada e saída que a igreja cadastrou
   treasuryCategories TreasuryCategory[]
+  treasuryGroups     TreasuryGroup[]
   /// Membros: quem é desta igreja, quem pediu para entrar e as famílias
   members            User[]                  @relation("MemberOf")
   membershipRequests User[]                  @relation("MembershipRequest")
@@ -1898,8 +1899,9 @@ model TreasuryCategory {
   name     String
   /// Aparece na coluna "Descrição" dos lançamentos desta categoria
   description String?
-  /// "Despesas gerais", "Outras receitas": junta as categorias no relatório
-  group       String?
+  /// O grupo dela, do mesmo tipo. Nulo aparece em "Outras"
+  groupId     String?
+  group       TreasuryGroup? @relation(fields: [groupId], references: [id], onDelete: NoAction)
   /// A linha do relatório em que ela soma; vazia, é o próprio nome
   reportLine  String?
   /// "#9FC5E8"
@@ -1908,13 +1910,16 @@ model TreasuryCategory {
   /// TITHE ou OFFERING; nulo nas da igreja
   system      FinancialCategory?
 
-  /// Conta como receita ou despesa. Transferência entre contas não conta: muda
-  /// o saldo da conta, e não o resultado.
+  /// Conta como receita ou despesa. Transferência entre contas, erro de operação
+  /// e dinheiro que não é da administração não contam: mudam o saldo da conta, e
+  /// não o resultado.
   inTotals         Boolean @default(true)
-  /// Dinheiro que passa pela conta e não é da administração: fica à parte
-  administrative   Boolean @default(true)
   /// Entra na base do repasse percentual (na Cidade Verde, o do CAEB)
   inRemittanceBase Boolean @default(false)
+
+  /// Só nas de entrada: a despesa que esta oferta destinada paga. No relatório
+  /// ela diminui essa despesa, e não soma nas receitas.
+  deductsFromId String?
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -1924,9 +1929,37 @@ model TreasuryCategory {
   church  Church           @relation(fields: [churchId], references: [id], onDelete: Cascade)
   entries FinancialEntry[]
 
+  deductsFrom TreasuryCategory?  @relation("TreasuryCategoryDeduction", fields: [deductsFromId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  deductedBy  TreasuryCategory[] @relation("TreasuryCategoryDeduction")
+
   @@unique([churchId, type, name])
   @@unique([churchId, system])
+  @@index([groupId])
+  @@index([deductsFromId])
   @@map("treasury_categories")
+}
+
+/// "Despesas gerais", "Outras receitas": junta as categorias de um tipo na
+/// tela, na busca e no relatório. Um grupo tem muitas categorias.
+model TreasuryGroup {
+  id          String             @id @default(uuid())
+  churchId    String
+  type        FinancialEntryType
+  name        String
+  description String?
+  /// Desligado some das escolhas; as categorias dele continuam nele
+  active      Boolean            @default(true)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  createdById String?
+  updatedById String?
+
+  church     Church             @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  categories TreasuryCategory[]
+
+  @@unique([churchId, type, name])
+  @@map("treasury_groups")
 }
 
 /// Uma contagem do dinheiro em espécie: quantas cédulas e moedas havia, e se
